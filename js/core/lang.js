@@ -14,6 +14,7 @@ const lower = new Map();
 for (const k of Object.keys(UR)) lower.set(k.toLowerCase(), UR[k]);
 
 function lookup(s) {
+  if (typeof s !== 'string') return null;
   if (UR[s] !== undefined) return UR[s];
   const l = lower.get(s.toLowerCase());
   if (l !== undefined) return l;
@@ -57,11 +58,13 @@ function walk(node) {
     return;
   }
   if (node.nodeType !== 1) return;
-  if (SKIP.has(node.nodeName.toUpperCase()) || node.hasAttribute('data-no-tr')) return;
+  const tag = node.nodeName.toUpperCase();
+  if (tag === 'SCRIPT' || tag === 'STYLE' || node.hasAttribute('data-no-tr')) return;
   for (const a of ATTRS) {
     const v = node.getAttribute(a);
     if (v && HAS_LATIN.test(v)) { const t = translate(v); if (t !== null && t !== v) node.setAttribute(a, t); }
   }
+  if (SKIP.has(tag)) return; // placeholders above are translated; the content of these tags is not
   if (node.nodeName === 'INPUT' && /^(button|submit|reset)$/.test(node.type) && HAS_LATIN.test(node.value)) {
     const t = translate(node.value); if (t !== null) node.value = t;
   }
@@ -78,23 +81,16 @@ export function initLang() {
   if (bs && !bs.href.includes('.rtl.')) bs.href = bs.href.replace('bootstrap.min.css', 'bootstrap.rtl.min.css');
 
   const cfg = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS };
-  let queue = [];
-  let scheduled = false;
+  // Runs inside the observer callback (before the browser paints), so no English text flashes and it
+  // also works while the tab is hidden, when requestAnimationFrame is paused.
   const obs = new MutationObserver((recs) => {
+    const todo = [];
     for (const r of recs) {
-      if (r.type === 'childList') r.addedNodes.forEach((n) => queue.push(n));
-      else if (r.type === 'characterData') queue.push(r.target);
-      else queue.push(r.target);
+      if (r.type === 'childList') r.addedNodes.forEach((n) => todo.push(n));
+      else todo.push(r.target);
     }
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(() => {
-      scheduled = false;
-      obs.disconnect();
-      const todo = queue; queue = [];
-      for (const n of todo) if (n.isConnected) walk(n);
-      obs.observe(document.body, cfg);
-    });
+    obs.disconnect();
+    try { for (const n of todo) if (n.isConnected) walk(n); } catch (e) { console.error('lang walk failed', e); } finally { obs.observe(document.body, cfg); }
   });
   walk(document.body);
   obs.observe(document.body, cfg);

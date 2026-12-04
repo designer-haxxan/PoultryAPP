@@ -1,14 +1,15 @@
 {
-  "name": "AgriSale POS",
-  "short_name": "AgriSale",
-  "description": "Offline-first POS for fertilizer, pesticide and seed dealers with batches, expiry and WhatsApp messages.",
+  "name": "Poultry Munshi",
+  "short_name": "Poultry Munshi",
+  "description": "Offline poultry farm manager for broiler and layer farms: daily log, flocks, feed, vaccines, money, parties and reports. Urdu and English.",
   "id": "./index.html",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
-  "orientation": "any",
-  "background_color": "#ffffff",
-  "theme_color": "#198754",
+  "orientation": "portrait-primary",
+  "lang": "en",
+  "background_color": "#fffaf3",
+  "theme_color": "#c2570c",
   "categories": ["business", "finance", "productivity"],
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
@@ -16,7 +17,8 @@
     { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
-    { "name": "New sale", "url": "./index.html#/pos", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
-    { "name": "Dashboard", "url": "./index.html#/dashboard", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+    { "name": "Daily log", "url": "./index.html#/daily", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "New sale", "url": "./index.html#/money", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Flocks", "url": "./index.html#/flocks", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
   ]
 }

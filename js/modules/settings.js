@@ -1,201 +1,154 @@
-// Settings: business profile, tax & numbering, printer, appearance, account, data tools.
-import { CONFIG } from '../config.js';
+// Settings: each row opens a small form. Nothing here is hidden behind menus or jargon.
 import * as UI from '../core/ui.js';
-import { esc, num, fmtDateTime } from '../core/utils.js';
-import { getSettings, saveSettings } from '../core/settings.js';
+import { esc, clean, lc, fmtNum } from '../core/utils.js';
+import { CONFIG } from '../config.js';
+import { getSettings, saveSettings, pref } from '../core/settings.js';
+import { CITIES } from '../core/consts.js';
 import * as Auth from '../services/auth.js';
-import * as Posting from '../services/posting.js';
-import * as Printer from '../printer/printer.js';
-import { TEMPLATES, normalizePhone, compose } from '../services/whatsapp.js';
+import * as S from '../services/store.js';
+import { editHouse } from './flocks.js';
 
 const $ = window.jQuery;
+const FCR_HELP = { standing: 'Counts birds still in the shed at their latest weight, so FCR is useful while the flock is running.', sold: 'Counts only birds already sold. Gives the final FCR after selling.' };
 
-function section(title, icon, body) {
-  return `<div class="card mb-3"><div class="card-body"><h2 class="h6 mb-3"><i class="bi bi-${icon} me-2"></i>${title}</h2>${body}</div></div>`;
+// A modal that stays open and redraws itself after each change.
+function livePanel(title, draw, bind) {
+  const m = UI.modal({ title, size: 'md', body: '<div class="panel"></div>' });
+  const render = () => m.$el.find('.panel').html(draw());
+  render();
+  const on = () => { if (m.$el.length && document.body.contains(m.$el[0])) render(); };
+  document.addEventListener('data:changed', on); document.addEventListener('settings:changed', on);
+  m.closed.then(() => { document.removeEventListener('data:changed', on); document.removeEventListener('settings:changed', on); });
+  bind(m);
+  return m;
 }
 
-export default {
-  async render(el) {
-    const $el = $(el);
-    const s = getSettings();
-    const u = Auth.user();
-    const manage = Auth.can('settings.manage');
-    const cap = Printer.capabilities();
-    const ro = manage ? '' : 'disabled';
-    const P = s.prefixes;
-    $el.html(UI.pageHeader('Settings') + `<div class="row g-3"><div class="col-lg-6">
-      ${section('Business profile', 'shop', `<form class="f-business row g-2">
-        <div class="col-12"><label class="form-label">Business name</label><input name="name" class="form-control" value="${esc(s.business.name)}" ${ro}></div>
-        <div class="col-12"><label class="form-label">Address</label><input name="address" class="form-control" value="${esc(s.business.address)}" ${ro}></div>
-        <div class="col-6"><label class="form-label">Phone</label><input name="phone" class="form-control" value="${esc(s.business.phone)}" ${ro}></div>
-        <div class="col-6"><label class="form-label">Tax / NTN no.</label><input name="taxNo" class="form-control" value="${esc(s.business.taxNo)}" ${ro}></div>
-        <div class="col-12"><label class="form-label">Pesticide / fertilizer dealer license no.</label><input name="licenseNo" class="form-control" value="${esc(s.business.licenseNo || '')}" ${ro}></div>
-        <div class="col-8"><label class="form-label">Receipt footer</label><input name="footer" class="form-control" value="${esc(s.business.footer)}" ${ro}></div>
-        <div class="col-4"><label class="form-label">Currency</label><input name="currency" class="form-control" maxlength="5" value="${esc(s.currency)}" ${ro}></div>
-        ${manage ? '<div class="col-12"><button class="btn btn-primary">Save</button></div>' : ''}</form>`)}
-      ${section('Sales, stock & numbering', 'sliders', `<form class="f-sales row g-2">
-        <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="taxEnabled" id="s-tax" ${s.taxEnabled ? 'checked' : ''} ${ro}><label class="form-check-label" for="s-tax">Charge sales tax</label></div></div>
-        <div class="col-6"><label class="form-label">Tax rate (%)</label><input name="taxRate" class="form-control" inputmode="decimal" value="${s.taxRate}" ${ro}></div>
-        <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="allowNegativeStock" id="s-neg" ${s.allowNegativeStock ? 'checked' : ''} ${ro}><label class="form-check-label" for="s-neg">Allow selling when stock is insufficient</label></div></div>
-        <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="updatePurchasePrice" id="s-upp" ${s.updatePurchasePrice ? 'checked' : ''} ${ro}><label class="form-check-label" for="s-upp">Update product cost price from latest purchase</label></div></div>
-        <div class="col-12 small text-body-secondary mt-2">Document number prefixes (use a different prefix on each device if several devices sell at the same time)</div>
-        ${[['sale', 'Sale'], ['purchase', 'Purchase'], ['saleReturn', 'Sale return'], ['purchaseReturn', 'Purchase return'], ['receipt', 'Receipt'], ['payment', 'Payment'], ['transfer', 'Transfer'], ['adjustment', 'Adjustment']]
-          .map(([k, l]) => `<div class="col-6 col-md-3"><label class="form-label small">${l}</label><input name="p_${k}" class="form-control form-control-sm" maxlength="12" value="${esc(P[k])}" ${ro} pattern="[A-Za-z0-9]+"></div>`).join('')}
-        ${manage ? '<div class="col-12"><button class="btn btn-primary">Save</button></div>' : ''}</form>`)}
-      ${section('Batches, expiry & credit', 'hourglass-split', `<form class="f-expiry row g-2">
-        <div class="col-6"><label class="form-label">"Expiring soon" warning</label><div class="input-group"><input name="nearExpiryDays" type="number" min="0" max="730" class="form-control" value="${esc(s.nearExpiryDays)}" ${ro}><span class="input-group-text">days</span></div></div>
-        <div class="col-6"><label class="form-label">Default credit period</label><div class="input-group"><input name="creditDays" type="number" min="0" max="730" class="form-control" value="${esc(s.creditDays)}" ${ro}><span class="input-group-text">days</span></div><div class="form-text">0 = no automatic due date</div></div>
-        <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="allowExpiredSale" id="s-exps" ${s.allowExpiredSale ? 'checked' : ''} ${ro}><label class="form-check-label" for="s-exps">Allow selling expired batches (not recommended)</label></div></div>
-        <div class="col-12 small text-body-secondary">Sales always take stock from the batch with the earliest expiry first (FEFO). A specific batch can still be chosen on each cart line.</div>
-        ${manage ? '<div class="col-12"><button class="btn btn-primary">Save</button></div>' : ''}</form>`)}
-      ${section('Appearance', 'palette', `
-        <div class="mb-3">
-          <label class="form-label">Theme</label>
-          <select class="form-select f-theme"><option value="auto">Follow device</option><option value="light">Light</option><option value="dark">Dark</option></select>
-        </div>
-        <div>
-          <label class="form-label">Language</label>
-          <select class="form-select f-language"><option value="en">English</option><option value="ur">اردو (Urdu)</option></select>
-        </div>
-      `)}
-    </div><div class="col-lg-6">
-      ${section('Receipt printer', 'printer', `
-        <div class="alert ${cap.webBluetooth ? 'alert-info' : 'alert-secondary'} small py-2">${esc(cap.note)}</div>
-        <form class="f-printer row g-2">
-          <div class="col-12"><label class="form-label">Print method</label><select name="method" class="form-select">
-            <option value="browser" ${s.printer.method === 'browser' ? 'selected' : ''}>Browser print dialog (any printer, PDF, AirPrint)</option>
-            <option value="bluetooth" ${s.printer.method === 'bluetooth' ? 'selected' : ''} ${cap.webBluetooth ? '' : 'disabled'}>Bluetooth ESC/POS printer (Web Bluetooth, BLE)${cap.webBluetooth ? '' : ' — not supported here'}</option>
-            <option value="rawbt" ${s.printer.method === 'rawbt' ? 'selected' : ''}>RawBT app (Android, Classic Bluetooth printers)</option></select></div>
-          <div class="col-6"><label class="form-label">Paper width</label><select name="width" class="form-select"><option value="58" ${s.printer.width == 58 ? 'selected' : ''}>58 mm (32 chars)</option><option value="80" ${s.printer.width == 80 ? 'selected' : ''}>80 mm (48 chars)</option></select></div>
-          <div class="col-6"><label class="form-label">Copies</label><input name="copies" type="number" min="1" max="5" class="form-control" value="${s.printer.copies || 1}"></div>
-          <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="autoPrint" id="s-ap" ${s.printer.autoPrint ? 'checked' : ''}><label class="form-check-label" for="s-ap">Print receipt automatically after each sale</label></div></div>
-        </form>
-        <div class="bt-box mt-3 ${s.printer.method === 'bluetooth' ? '' : 'd-none'}">
-          <div class="d-flex align-items-center gap-2 mb-2"><i class="bi bi-bluetooth"></i><span class="bt-status small flex-grow-1"></span></div>
-          <div class="d-flex gap-2"><button class="btn btn-outline-primary btn-bt-connect">Connect printer</button><button class="btn btn-outline-secondary btn-bt-disconnect">Disconnect</button></div>
-          <label class="form-label mt-3">Transfer speed</label>
-          <select class="form-select f-chunk">${Object.entries(Printer.CHUNK_SIZES).map(([v, l]) => `<option value="${v}" ${Number(s.printer.chunkSize || 20) === Number(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <div class="form-text">If receipts come out cut off or garbled, choose Safe.</div>
-        </div>
-        <div class="rawbt-box small text-body-secondary mt-2 ${s.printer.method === 'rawbt' ? '' : 'd-none'}">Install the free <b>RawBT</b> app from Google Play, pair your printer in RawBT, then print from here. Receipts are sent as ESC/POS data.</div>
-        <button class="btn btn-outline-secondary mt-3 btn-test"><i class="bi bi-printer me-1"></i>Test print</button>`)}
-      ${section('WhatsApp', 'whatsapp', `<form class="f-wa row g-2">
-        <div class="col-4"><label class="form-label">Country code</label><div class="input-group"><span class="input-group-text">+</span><input name="countryCode" class="form-control" inputmode="numeric" maxlength="4" value="${esc(s.whatsapp.countryCode)}"></div></div>
-        <div class="col-8"><label class="form-label">Open messages in</label><select name="mode" class="form-select">
-          ${[['auto', 'Automatic (app on phones, WhatsApp Web on computers)'], ['web', 'WhatsApp Web (web.whatsapp.com)'], ['wame', 'wa.me link (lets you choose app or web)'], ['app', 'WhatsApp desktop / phone app']].map(([v, l]) => `<option value="${v}" ${s.whatsapp.mode === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-        <div class="col-6"><label class="form-label">Owner / manager WhatsApp</label><input name="ownerPhone" type="tel" class="form-control" value="${esc(s.whatsapp.ownerPhone)}" placeholder="03xx xxxxxxx"></div>
-        <div class="col-6"><label class="form-label">Statement rows</label><input name="statementRows" type="number" min="5" max="100" class="form-control" value="${esc(s.whatsapp.statementRows)}"></div>
-        <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="offerAfterSale" id="s-waas" ${s.whatsapp.offerAfterSale ? 'checked' : ''}><label class="form-check-label" for="s-waas">Highlight "Send on WhatsApp" after each sale to a customer with a number</label></div></div>
-        <div class="col-12"><button class="btn btn-primary">Save</button> <button type="button" class="btn btn-outline-success btn-wa-test"><i class="bi bi-whatsapp me-1"></i>Test</button></div></form>
-        <hr><div class="small fw-semibold mb-1">Message templates</div>
-        <div class="small text-body-secondary mb-2">Placeholders like <code>{name}</code> are filled in automatically. A line whose placeholders are all empty is left out. You can write templates in Urdu.</div>
-        <select class="form-select mb-2 tpl-key">${Object.entries(TEMPLATES).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</select>
-        <textarea class="form-control font-monospace small tpl-text" rows="12"></textarea>
-        <div class="small text-body-secondary mt-1 tpl-vars"></div>
-        <div class="d-flex gap-2 mt-2"><button class="btn btn-primary btn-sm btn-tpl-save">Save template</button><button class="btn btn-outline-secondary btn-sm btn-tpl-reset">Reset to default</button></div>`)}
-      ${section('My account', 'person-circle', `<div class="mb-2"><b>${esc(u.username)}</b><div class="small text-body-secondary">${esc(Auth.ROLES[u.role] || u.role)}</div></div>
-        <div class="small">Session valid until <b>${esc(fmtDateTime(new Date(Auth.expiresAt()).toISOString()))}</b>. After that, sign in again while online.</div>
-        <div class="small mt-1">Device ID: <code class="user-select-all">${esc(Auth.deviceId())}</code></div>
-        <div class="form-text">This account is linked to this device. To move it to another phone or change the password, call ${esc(CONFIG.SUPPORT_PHONE)}.</div>`)}
-      ${section('App & data', 'phone', `<div class="small mb-2">Version ${esc(CONFIG.APP_VERSION)} · <span class="storage-info">checking storage…</span></div>
-        <div class="d-flex flex-wrap gap-2">
-          <button class="btn btn-outline-secondary btn-install d-none"><i class="bi bi-download me-1"></i>Install app</button>
-          ${manage ? '<button class="btn btn-outline-secondary btn-integrity"><i class="bi bi-shield-check me-1"></i>Check data integrity</button><button class="btn btn-outline-secondary btn-rebuild"><i class="bi bi-arrow-repeat me-1"></i>Recalculate stock</button>' : ''}
-        </div>
-        <div class="small text-body-secondary mt-2 ios-hint d-none">On iPhone/iPad: tap <i class="bi bi-box-arrow-up"></i> Share → <b>Add to Home Screen</b> to install.</div>`)}
-    </div></div>`);
+// ---------- editors ----------
+const profileForm = () => { const s = getSettings(); return UI.formModal({
+  title: 'Farm profile', submitLabel: 'Save',
+  body: `<div class="row g-3">${UI.field('Farm / business name', UI.input('name', s.business.name, { attrs: 'maxlength="60"' }))}${UI.field('Owner name', UI.input('owner', s.business.owner), { cls: 'col-6' })}${UI.field('Phone', UI.input('phone', s.business.phone, { type: 'tel' }), { cls: 'col-6' })}
+    ${UI.field('Address (printed on reports)', UI.input('address', s.business.address))}${UI.field('City (for market rates)', `<select name="city" class="form-select">${UI.simpleOptions(CITIES, s.city)}</select>`)}</div>`,
+  onSubmit: async (v) => { if (!clean(v.name, 60)) throw new Error('Enter the farm name.'); saveSettings({ business: { name: clean(v.name, 60), owner: clean(v.owner, 40), phone: clean(v.phone, 30), address: clean(v.address, 120) }, city: v.city }); return true; },
+}); };
 
-    $el.find('.f-theme').val(s.theme).on('change', function () { saveSettings({ theme: this.value }); });
-    $el.find('.f-language').val(s.language || 'en').on('change', function () { saveSettings({ language: this.value }); UI.toast('Language changed. Refresh the page to see updates.', 'info'); });
-    $el.on('submit', '.f-business', (e) => {
-      e.preventDefault();
-      const v = Object.fromEntries(new FormData(e.target).entries());
-      if (!v.name.trim()) return UI.toast('Business name is required', 'warning');
-      saveSettings({ business: { name: v.name.trim(), address: v.address.trim(), phone: v.phone.trim(), taxNo: v.taxNo.trim(), licenseNo: (v.licenseNo || '').trim(), footer: v.footer.trim() }, currency: v.currency.trim() || 'Rs' });
-      UI.toast('Business profile saved');
+const defaultsForm = () => { const s = getSettings(); return UI.formModal({
+  title: 'Farm defaults', submitLabel: 'Save', size: 'lg',
+  body: `<div class="row g-3">
+    ${UI.field('Daily log', UI.seg('logTimes', [{ value: 'twice', label: 'Morning and evening' }, { value: 'once', label: 'Once a day' }], s.logTimes))}
+    ${UI.field('FCR counts', UI.seg('fcrMode', [{ value: 'standing', label: 'Sold + in shed' }, { value: 'sold', label: 'Sold only' }], s.fcrMode), { hint: `<span class="fcr-help">${esc(FCR_HELP[s.fcrMode])}</span>` })}
+    ${UI.field('Brooder heating', UI.seg('brooderFuel', [{ value: 'diesel', label: 'Diesel' }, { value: 'gas', label: 'Gas' }, { value: 'none', label: 'None' }], s.brooderFuel))}
+    ${UI.field('Feed bag size (kg)', UI.numInput('feedBagKg', s.feedBagKg), { cls: 'col-6' })}${UI.field('Free chicks (%)', UI.numInput('freeChickPct', s.freeChickPct), { cls: 'col-6', hint: 'Hatcheries usually add a few extra chicks.' })}
+    ${UI.field('Target broiler weight (g)', UI.numInput('goalWeight', s.goalWeight), { cls: 'col-6' })}${UI.field('Planned broiler days', UI.numInput('cycleDays', s.cycleDays), { cls: 'col-6' })}</div>`,
+  onShown($el) { $el.on('change', '[name=fcrMode]', function () { $el.find('.fcr-help').text(FCR_HELP[this.value]); }); },
+  onSubmit: async (v) => {
+    const bag = UI.val(v.feedBagKg); const goal = UI.val(v.goalWeight); const cyc = UI.val(v.cycleDays);
+    if (bag < 5 || bag > 100) throw new Error('Feed bag size should be between 5 and 100 kg.');
+    if (goal < 500 || goal > 5000) throw new Error('Target weight should be in grams, for example 2200.');
+    if (cyc < 20 || cyc > 70) throw new Error('Planned days should be between 20 and 70.');
+    saveSettings({ logTimes: v.logTimes, fcrMode: v.fcrMode, brooderFuel: v.brooderFuel, feedBagKg: bag, freeChickPct: Math.max(0, UI.val(v.freeChickPct)), goalWeight: goal, cycleDays: cyc });
+    return true;
+  },
+}); };
+
+const LISTS = [['expenseCats', 'Expense types', 'Salary and Other stay available.'], ['assetTypes', 'Asset types', ''], ['feedCompanies', 'Feed companies', 'Shown when you buy feed.'], ['saleCats', 'Other sale types', 'For things you sell besides birds and eggs.'], ['purchaseCats', 'Other purchase types', '']];
+function listEditor(key, title, hint) {
+  livePanel(title, () => { const items = getSettings()[key];
+    return `${hint ? `<div class="small text-muted-2 mb-2">${esc(hint)}</div>` : ''}<div class="list-card mb-3">${items.map((x, i) => `<div class="list-row"><div class="main"><div class="title">${esc(x)}</div></div>${['Salary', 'Other'].includes(x) && key === 'expenseCats' ? '' : `<button class="btn btn-sm btn-light btn-icon rm" data-i="${i}" aria-label="Remove"><i class="bi bi-x-lg"></i></button>`}</div>`).join('') || '<div class="p-3 text-muted-2 small">Empty</div>'}</div>
+      <div class="input-group"><input class="form-control new-item" maxlength="40" placeholder="Add new…"><button class="btn btn-primary add"><i class="bi bi-plus-lg"></i></button></div>`; },
+  (m) => {
+    const add = () => { const $i = m.$el.find('.new-item'); const v = clean($i.val(), 40); if (!v) return; const cur = getSettings()[key]; if (cur.some((x) => lc(x) === lc(v))) return UI.toast('Already in the list', 'info'); saveSettings({ [key]: [...cur, v] }); };
+    m.$el.on('click', '.add', add); m.$el.on('keydown', '.new-item', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    m.$el.on('click', '.rm', function () { saveSettings({ [key]: getSettings()[key].filter((_, i) => i !== +this.dataset.i) }); });
+  });
+}
+
+function farmsPanel() {
+  livePanel('Farms and houses', () => `<div class="small text-muted-2 mb-2">A house is a shed. Add a second farm only if you run separate sites.</div>
+    ${S.farms().map((f) => `<h2 class="sec-title"><i class="bi bi-geo-alt"></i>${esc(f.name)}<button class="btn btn-sm btn-light ms-auto ren" data-id="${esc(f.id)}"><i class="bi bi-pencil"></i></button></h2>
+      <div class="list-card mb-2">${S.all('houses').filter((h) => h.farmId === f.id).map((h) => `<div class="list-row"><span class="ico y"><i class="bi bi-house"></i></span><div class="main"><div class="title">${esc(h.name)}</div><div class="sub">${h.capacity ? `${fmtNum(h.capacity)} birds` : 'Capacity not set'}</div></div>
+        <button class="btn btn-sm btn-light btn-icon eh" data-id="${esc(h.id)}"><i class="bi bi-pencil"></i></button><button class="btn btn-sm btn-light btn-icon dh ms-1" data-id="${esc(h.id)}"><i class="bi bi-trash"></i></button></div>`).join('')}
+        <button class="list-row ah" data-f="${esc(f.id)}"><span class="ico g"><i class="bi bi-plus-lg"></i></span><div class="main"><div class="title">Add a house</div></div></button></div>`).join('')}
+    <button class="btn btn-light w-100 mt-3 af"><i class="bi bi-plus-lg"></i>Add another farm</button>`,
+  (m) => {
+    m.$el.on('click', '.eh', function () { editHouse(S.get('houses', this.dataset.id)); });
+    m.$el.on('click', '.ah', async function () { const h = await editHouse(); if (h && h.farmId !== this.dataset.f) await S.save('houses', { ...h, farmId: this.dataset.f }); });
+    m.$el.on('click', '.dh', async function () { if (await UI.confirmDialog('Delete this house?', { okLabel: 'Delete', okClass: 'btn-danger' })) { try { await S.removeHouse(this.dataset.id); } catch (e) { UI.toastError(e); } } });
+    m.$el.on('click', '.ren', function () { const f = S.get('farms', this.dataset.id); UI.formModal({ title: 'Rename farm', body: UI.field('Farm name', UI.input('name', f.name)), onSubmit: async (v) => { if (!clean(v.name, 60)) throw new Error('Enter a name.'); return S.save('farms', { ...f, name: clean(v.name, 60) }); } }); });
+    m.$el.on('click', '.af', () => UI.formModal({ title: 'New farm', body: UI.field('Farm name', UI.input('name', '', { ph: 'e.g. Second site' })), onSubmit: async (v) => {
+      const name = clean(v.name, 60); if (!name) throw new Error('Enter a name.');
+      const farm = S.stamp('farms', { name }); await S.batch([{ store: 'farms', put: farm }, { store: 'houses', put: S.stamp('houses', { name: 'House 1', farmId: farm.id, capacity: 0 }) }]); return true; } }));
+  });
+}
+
+function teamPanel() {
+  livePanel('Team access', () => `<div class="small text-muted-2 mb-2">Everyone who uses this phone signs in with their name and PIN. Each role sees only what it needs.</div>
+    <div class="list-card mb-3">${Auth.users().map((u) => `<div class="list-row" data-id="${esc(u.id)}"><span class="ico p"><i class="bi bi-person"></i></span><div class="main"><div class="title">${esc(u.name)}${u.id === Auth.user()?.id ? ' <span class="pill pill-main">You</span>' : ''}</div><div class="sub">${esc(Auth.ROLES[u.role])}${u.hasPin ? '' : ' · no PIN'}</div></div><button class="btn btn-sm btn-light btn-icon um"><i class="bi bi-three-dots-vertical"></i></button></div>`).join('')}</div>
+    <button class="btn btn-primary w-100 au"><i class="bi bi-person-plus"></i>Add a person</button>
+    <div class="small text-muted-2 mt-3">${Object.entries(Auth.ROLE_INFO).map(([k, t]) => `<div class="mb-1"><b>${esc(Auth.ROLES[k])}:</b> ${esc(t)}</div>`).join('')}</div>
+    <div class="alert alert-warning small mt-3 mb-0">A PIN keeps casual eyes away on a shared phone. It is not strong protection, so do not give the phone to someone you do not trust with your data.</div>`,
+  (m) => {
+    m.$el.on('click', '.au', () => UI.formModal({ title: 'Add a person', submitLabel: 'Add',
+      body: `<div class="row g-3">${UI.field('Name', UI.input('name', ''))}${UI.field('Role', `<select name="role" class="form-select">${Object.entries(Auth.ROLES).filter(([k]) => k !== 'owner').map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}<option value="owner">${esc(Auth.ROLES.owner)}</option></select>`)}
+        ${UI.field('PIN (4 to 6 digits)', '<input name="pin" type="password" inputmode="numeric" maxlength="6" class="form-control pin-input" autocomplete="new-password">')}</div>`,
+      onSubmit: async (v) => { await Auth.createUser({ name: v.name, role: v.role, pin: String(v.pin || '') }); document.dispatchEvent(new CustomEvent('settings:changed')); return true; } }));
+    m.$el.on('click', '.um', function () {
+      const id = $(this).closest('[data-id]').data('id'); const u = Auth.users().find((x) => x.id === id);
+      UI.actionSheet(u.name, [
+        { icon: 'key', label: u.hasPin ? 'Change PIN' : 'Set a PIN', onClick: () => UI.formModal({ title: `PIN for ${u.name}`, body: UI.field('New PIN (4 to 6 digits)', '<input name="pin" type="password" inputmode="numeric" maxlength="6" class="form-control pin-input" autocomplete="new-password">'), onSubmit: async (v) => { await Auth.changePin(id, String(v.pin || '')); document.dispatchEvent(new CustomEvent('settings:changed')); return true; } }) },
+        { icon: 'person-gear', label: 'Change role', onClick: () => UI.formModal({ title: `Role of ${u.name}`, body: UI.field('Role', `<select name="role" class="form-select">${Object.entries(Auth.ROLES).map(([k, l]) => `<option value="${k}" ${k === u.role ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`), onSubmit: async (v) => { Auth.setRole(id, v.role); document.dispatchEvent(new CustomEvent('settings:changed')); return true; } }) },
+        { icon: 'trash', label: 'Remove', danger: true, onClick: async () => { if (await UI.confirmDialog(`Remove ${u.name}?`, { okLabel: 'Remove', okClass: 'btn-danger' })) { try { Auth.removeUser(id); document.dispatchEvent(new CustomEvent('settings:changed')); } catch (e) { UI.toastError(e); } } } },
+      ]);
     });
-    $el.on('submit', '.f-sales', (e) => {
-      e.preventDefault();
-      const f = e.target; const v = Object.fromEntries(new FormData(f).entries());
-      const rate = num(v.taxRate);
-      if (rate < 0 || rate > 100) return UI.toast('Tax rate must be between 0 and 100', 'warning');
-      const prefixes = {};
-      for (const k of Object.keys(P)) {
-        const p = String(v['p_' + k] || '').trim().toUpperCase();
-        if (!/^[A-Z0-9]{1,12}$/.test(p)) return UI.toast(`Invalid prefix for ${k}. Use letters and digits only.`, 'warning');
-        prefixes[k] = p;
-      }
-      saveSettings({ taxEnabled: f.taxEnabled.checked, taxRate: rate, allowNegativeStock: f.allowNegativeStock.checked, updatePurchasePrice: f.updatePurchasePrice.checked, prefixes });
-      UI.toast('Settings saved');
-    });
-    $el.on('submit', '.f-expiry', (e) => {
-      e.preventDefault();
-      const f = e.target;
-      const nd = parseInt(f.nearExpiryDays.value, 10); const cd = parseInt(f.creditDays.value, 10);
-      if (!(nd >= 0 && nd <= 730) || !(cd >= 0 && cd <= 730)) return UI.toast('Enter days between 0 and 730', 'warning');
-      saveSettings({ nearExpiryDays: nd, creditDays: cd, allowExpiredSale: f.allowExpiredSale.checked });
-      UI.toast('Expiry & credit settings saved');
-    });
-    $el.on('submit', '.f-wa', (e) => {
-      e.preventDefault();
-      const f = e.target;
-      const cc = f.countryCode.value.replace(/\D/g, '');
-      if (!cc) return UI.toast('Enter the country code (92 for Pakistan)', 'warning');
-      if (f.ownerPhone.value.trim() && !normalizePhone(f.ownerPhone.value)) return UI.toast('The owner number is not valid', 'warning');
-      saveSettings({ whatsapp: { countryCode: cc, mode: f.mode.value, ownerPhone: f.ownerPhone.value.trim(), offerAfterSale: f.offerAfterSale.checked,
-        statementRows: Math.max(5, Math.min(100, parseInt(f.statementRows.value, 10) || 30)) } });
-      UI.toast('WhatsApp settings saved');
-    });
-    $el.on('click', '.btn-wa-test', () => compose({ title: 'Test message', phone: getSettings().whatsapp.ownerPhone, text: `Test message from ${getSettings().business.name}.` }));
-    const tplShow = () => {
-      const k = $el.find('.tpl-key').val();
-      $el.find('.tpl-text').val(getSettings().whatsapp.templates?.[k] || TEMPLATES[k].text);
-      $el.find('.tpl-vars').html(TEMPLATES[k].vars.map((x) => `<code>{${x}}</code>`).join(' '));
-    };
-    tplShow();
-    $el.on('change', '.tpl-key', tplShow);
-    const saveTpl = (k, text) => {
-      const templates = { ...(getSettings().whatsapp.templates || {}) };
-      if (text === null) delete templates[k]; else templates[k] = text;
-      // saveSettings merges objects, so the whole templates map is replaced explicitly.
-      const s2 = getSettings(); s2.whatsapp.templates = {};
-      saveSettings({ whatsapp: { templates } });
-    };
-    $el.on('click', '.btn-tpl-save', () => { const t = $el.find('.tpl-text').val(); if (!t.trim()) return UI.toast('Template is empty', 'warning'); saveTpl($el.find('.tpl-key').val(), t); UI.toast('Template saved'); });
-    $el.on('click', '.btn-tpl-reset', () => { saveTpl($el.find('.tpl-key').val(), null); tplShow(); UI.toast('Default template restored'); });
-    const btStatus = () => $el.find('.bt-status').text(Printer.isConnected() ? `Connected: ${Printer.connectedName()}` : getSettings().printer.deviceName ? `Not connected (last: ${getSettings().printer.deviceName})` : 'No printer connected');
-    btStatus();
-    const onPrinter = () => btStatus();
-    document.addEventListener('printer:changed', onPrinter);
-    this._off = () => document.removeEventListener('printer:changed', onPrinter);
-    $el.on('change', '.f-printer', (e) => {
-      const f = e.currentTarget;
-      const copies = Math.max(1, Math.min(5, parseInt(f.copies.value, 10) || 1));
-      saveSettings({ printer: { method: f.method.value, width: Number(f.width.value), autoPrint: f.autoPrint.checked, copies } });
-      $el.find('.bt-box').toggleClass('d-none', f.method.value !== 'bluetooth');
-      $el.find('.rawbt-box').toggleClass('d-none', f.method.value !== 'rawbt');
-    });
-    $el.on('change', '.f-chunk', function () { saveSettings({ printer: { chunkSize: Number(this.value) } }); UI.toast('Printer speed saved'); });
-    $el.on('click', '.btn-bt-connect', async () => { try { const n = await Printer.connectBluetooth(); UI.toast(`Connected to ${n || 'printer'}`); } catch (e) { UI.toastError(e); } btStatus(); });
-    $el.on('click', '.btn-bt-disconnect', () => { Printer.disconnect(); btStatus(); });
-    $el.on('click', '.btn-test', async () => { try { await Printer.testPrint(); } catch (e) { UI.toastError(e); } });
-    const { canInstall, promptInstall } = await import('../app.js');
-    if (canInstall()) $el.find('.btn-install').removeClass('d-none').on('click', promptInstall);
-    if (Printer.capabilities().ios && !window.matchMedia('(display-mode: standalone)').matches) $el.find('.ios-hint').removeClass('d-none');
-    if (navigator.storage?.estimate) {
-      const [est, persisted] = await Promise.all([navigator.storage.estimate(), navigator.storage.persisted?.() ?? false]);
-      $el.find('.storage-info').text(`${(est.usage / 1048576).toFixed(1)} MB used · storage ${persisted ? 'persistent' : 'best-effort (may be cleared by the browser under pressure)'}`);
-    } else $el.find('.storage-info').text('');
-    $el.on('click', '.btn-integrity', async () => {
-      const r = await UI.withLoading(() => Posting.integrityCheck(), 'Checking…');
-      await UI.confirmDialog(`<p>Checked ${r.checked.entries} ledger entries, ${r.checked.stockMoves} stock movements and ${r.checked.products} products.</p>${r.issues.length ? `<div class="alert alert-warning small">${r.issues.slice(0, 50).map(esc).join('<br>')}</div>` : '<div class="alert alert-success mb-0">No problems found.</div>'}`, { html: true, title: 'Data integrity', okLabel: 'OK' });
-    });
-    $el.on('click', '.btn-rebuild', async () => {
+  });
+}
+
+const lookForm = () => { const s = getSettings(); return UI.formModal({
+  title: 'Language and look', submitLabel: 'Save',
+  body: `<div class="row g-3">${UI.field('Language', UI.seg('language', [{ value: 'en', label: 'English' }, { value: 'ur', label: 'اردو' }], s.language))}${UI.field('Colours', UI.seg('theme', [{ value: 'auto', label: 'Automatic' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }], s.theme))}</div>`,
+  onSubmit: async (v) => { const lang = v.language !== s.language; saveSettings({ language: v.language, theme: v.theme }); if (lang) location.reload(); return true; },
+}); };
+
+const whatsappForm = () => { const s = getSettings(); return UI.formModal({
+  title: 'WhatsApp sharing', submitLabel: 'Save',
+  body: `<div class="row g-3"><div class="col-12 small text-muted-2">Bills and balances open in WhatsApp with the message ready. You press send yourself.</div>${UI.field('Country code', UI.input('cc', s.whatsapp.countryCode, { attrs: 'inputmode="numeric" maxlength="4"' }), { hint: '92 for Pakistan. A number like 0300 1234567 becomes 92 300 1234567.' })}</div>`,
+  onSubmit: async (v) => { const cc = String(v.cc || '').replace(/\D/g, ''); if (!cc) throw new Error('Enter the country code, for example 92.'); saveSettings({ whatsapp: { ...s.whatsapp, countryCode: cc } }); return true; },
+}); };
+
+async function demoRow() {
+  const D = await import('../services/demo.js');
+  const empty = !S.all('flocks').length && !S.all('txns').length;
+  if (pref.get('demo')) {
+    if (await UI.confirmDialog('This erases all farm records on this phone (including anything you added after loading the sample data) and gives you a clean farm. Your team and settings stay.', { title: 'Remove sample data?', okLabel: 'Remove', okClass: 'btn-danger' })) { await UI.withLoading(() => D.clearDemo(), 'Cleaning…'); UI.toast('Sample data removed'); }
+  } else if (empty) { await UI.withLoading(() => D.loadDemo(), 'Loading…'); UI.toast('Sample farm loaded'); } else UI.toast('Sample data can only be added to an empty farm.', 'info');
+}
+
+let onChange = null;
+const stop = () => { if (onChange) { document.removeEventListener('settings:changed', onChange); document.removeEventListener('data:changed', onChange); onChange = null; } };
+
+export default {
+  live: false,
+  destroy: stop,
+  async render(el) {
+    const $el = $(el); const owner = Auth.can('*');
+    const row = (id, icon, color, title, sub) => `<button type="button" class="list-row" data-a="${id}"><span class="ico ${color}"><i class="bi bi-${icon}"></i></span><div class="main"><div class="title">${esc(title)}</div><div class="sub">${esc(sub)}</div></div><i class="bi bi-chevron-right text-muted-2"></i></button>`;
+    const draw = () => { const s = getSettings(); const demo = pref.get('demo');
+    $el.html(`${UI.pageHeader('Settings')}
+      <div class="list-card mb-3">${row('look', 'translate', 'b', 'Language and look', `${s.language === 'ur' ? 'اردو' : 'English'} · ${s.theme}`)}${owner ? row('profile', 'shop', 'y', 'Farm profile', `${s.business.name} · ${s.city}`) : ''}
+        ${owner ? row('defaults', 'sliders', 'g', 'Farm defaults', `${s.logTimes === 'once' ? 'Log once a day' : 'Log morning and evening'} · ${s.feedBagKg} kg bag · ${fmtNum(s.goalWeight)} g in ${s.cycleDays} days`) : ''}</div>
+      ${owner ? `<div class="list-card mb-3">${row('farms', 'houses', 'p', 'Farms and houses', `${S.farms().length} farm(s) · ${S.all('houses').length} house(s)`)}${row('team', 'people', 't', 'Team access', `${Auth.users().length} person(s) can sign in`)}
+        ${LISTS.map(([k, t]) => row('list:' + k, 'list-ul', 'r', t, `${s[k].length} item(s)`)).join('')}${row('wa', 'whatsapp', 'g', 'WhatsApp sharing', `Country code +${s.whatsapp.countryCode}`)}</div>
+      <div class="list-card mb-3">${row('demo', 'magic', 'y', demo ? 'Remove sample data' : 'Load sample farm', demo ? 'Erase the pretend farm and start clean' : 'A pretend farm so you can look around (empty farms only)')}
+        ${row('backup', 'cloud-arrow-down', 'b', 'Backup and restore', 'Save or restore your data')}</div>` : ''}
+      <div class="text-center small text-muted-2 mb-4">${esc(CONFIG.APP_NAME)} ${esc(CONFIG.APP_VERSION)}</div>`); };
+    draw();
+    stop(); onChange = () => draw(); document.addEventListener('settings:changed', onChange); document.addEventListener('data:changed', onChange);
+    $el.on('click', '[data-a]', async function () {
+      const a = this.dataset.a;
       try {
-        const fixed = await UI.withLoading(() => Posting.rebuildStock(), 'Recalculating…');
-        UI.toast(fixed.length ? `Corrected stock for ${fixed.length} product(s)` : 'All stock quantities already match the stock ledger', fixed.length ? 'warning' : 'success');
+        if (a === 'look') await lookForm(); else if (a === 'profile') await profileForm(); else if (a === 'defaults') await defaultsForm(); else if (a === 'farms') farmsPanel(); else if (a === 'team') teamPanel();
+        else if (a === 'wa') await whatsappForm(); else if (a === 'demo') await demoRow(); else if (a === 'backup') location.hash = '#/backup';
+        else if (a.startsWith('list:')) { const k = a.slice(5); const [, t, h] = LISTS.find((x) => x[0] === k); listEditor(k, t, h); }
       } catch (e) { UI.toastError(e); }
     });
   },
-  destroy() { this._off?.(); this._off = null; },
 };

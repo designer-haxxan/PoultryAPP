@@ -1,32 +1,37 @@
-// Lightweight settings/preferences stored in LocalStorage (never operational data or secrets).
+// Lightweight settings/preferences stored in LocalStorage (never operational data).
+import { EXPENSE_CATS, ASSET_TYPES } from './consts.js';
 
-const KEY = 'pos.settings';
+const KEY = 'pm.settings';
 
 export const DEFAULT_SETTINGS = {
-  business: { name: 'My Agri Store', address: '', phone: '', taxNo: '', licenseNo: '', footer: 'Thank you for your purchase!' },
+  business: { name: 'My Poultry Farm', owner: '', phone: '', address: '' },
   currency: 'Rs',
   language: 'en',
-  taxEnabled: false,
-  taxRate: 0,
-  allowNegativeStock: false,
-  updatePurchasePrice: true,
-  // Batches & expiry
-  nearExpiryDays: 60,
-  allowExpiredSale: false,
-  creditDays: 0,
-  // WhatsApp messaging (click-to-chat; the user presses Send in WhatsApp)
-  whatsapp: { countryCode: '92', mode: 'auto', ownerPhone: '', offerAfterSale: true, statementRows: 30, templates: {} },
-  prefixes: { sale: 'SALE', purchase: 'PUR', saleReturn: 'SRN', purchaseReturn: 'PRN', receipt: 'RCV', payment: 'PAY', transfer: 'TRF', adjustment: 'ADJ' },
-  printer: { method: 'browser', width: 58, autoPrint: false, copies: 1, chunkSize: 20, deviceName: '', deviceId: '' },
   theme: 'auto',
-  register: 'Main',
+  city: 'Lahore',
+  // Farm defaults
+  feedBagKg: 50,
+  fcrMode: 'standing',          // 'standing' = sold + birds still in the shed, 'sold' = sold weight only
+  logTimes: 'twice',            // 'once' or 'twice' a day
+  brooderFuel: 'diesel',        // 'diesel' | 'gas' | 'none'
+  goalWeight: 2200,             // grams
+  cycleDays: 38,
+  freeChickPct: 2,
+  // Lists the user can extend
+  expenseCats: [...EXPENSE_CATS],
+  assetTypes: [...ASSET_TYPES],
+  saleCats: [],                 // custom sale categories (type "other")
+  purchaseCats: [],             // custom purchase categories (type "other")
+  feedCompanies: ['Hi-Tech', 'Big Bird', 'Islamabad Feeds', 'Sadiq', 'Grand', 'Mukhtar'],
+  hatcheries: [],
+  whatsapp: { countryCode: '92', ownerPhone: '' },
 };
 
 function merge(base, over) {
   const out = Array.isArray(base) ? [...base] : { ...base };
   for (const k of Object.keys(over || {})) {
     const v = over[k];
-    out[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' ? merge(base[k], v) : v;
+    out[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k]) ? merge(base[k], v) : v;
   }
   return out;
 }
@@ -56,13 +61,14 @@ export function replaceSettings(all) {
 
 // Small per-device preference helpers
 export const pref = {
-  get(k, d = null) { try { const v = localStorage.getItem('pos.pref.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { localStorage.setItem('pos.pref.' + k, JSON.stringify(v)); },
+  get(k, d = null) { try { const v = localStorage.getItem('pm.pref.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('pm.pref.' + k, JSON.stringify(v)); } catch { /* storage full or blocked */ } },
+  del(k) { try { localStorage.removeItem('pm.pref.' + k); } catch { /* ignore */ } },
 };
 
 export function applyTheme() {
   const t = getSettings().theme;
   const dark = t === 'dark' || (t === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.setAttribute('data-bs-theme', dark ? 'dark' : 'light');
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#1a1d21' : '#198754');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#17120d' : '#c2570c');
 }

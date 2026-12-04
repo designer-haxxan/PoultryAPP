@@ -1,166 +1,149 @@
-// Customers & suppliers: list, create/edit, ledger/statement, payments.
+// Parties: buyers (brokers, traders, shops) and sellers (feed dealers, hatcheries, medical stores) saved once for the whole business.
 import * as UI from '../core/ui.js';
-import { esc, today, monthStart, debounce, fmtDate, fmtNum } from '../core/utils.js';
-import { balText, dateFilter, bindDateFilter, ledgerTable, pager } from '../core/views.js';
-import * as Auth from '../services/auth.js';
-import * as Catalog from '../services/catalog.js';
-import * as Posting from '../services/posting.js';
-import { printHTML } from '../printer/printer.js';
+import { esc, today, debounce, fmtDate, fmtNum, num, clean, lc, round2 } from '../core/utils.js';
+import { money, balancePill, balanceText, txnTitle, ledgerTable, pager } from '../core/views.js';
 import { getSettings } from '../core/settings.js';
+import { printHTML, shareWhatsApp } from '../core/share.js';
+import * as Auth from '../services/auth.js';
+import * as S from '../services/store.js';
+import * as Calc from '../services/calc.js';
 
 const $ = window.jQuery;
-const LABEL = { customers: ['Customer', 'Customers', 'Receivable'], suppliers: ['Supplier', 'Suppliers', 'Payable'] };
-const canEdit = (kind) => Auth.can(kind === 'customers' ? 'party.edit' : 'purchase.manage');
+const TYPES = { customer: 'Buyer', supplier: 'Seller', both: 'Buyer & seller' };
+const typeIcon = { customer: 'person', supplier: 'truck', both: 'people' };
 
-export async function editParty(kind, party = null) {
-  const [one] = LABEL[kind];
+export async function editParty(party = null, { type = 'customer' } = {}) {
   const p = party || {};
+  const ob = p.openingBalance || 0;
   return UI.formModal({
-    title: party ? `Edit ${one.toLowerCase()}` : `New ${one.toLowerCase()}`,
-    body: `<div class="row g-2">
-      <div class="col-12"><label class="form-label">Name *</label><input name="name" class="form-control" required maxlength="120" value="${esc(p.name)}"></div>
-      <div class="col-6"><label class="form-label">Phone</label><input name="phone" type="tel" class="form-control" value="${esc(p.phone)}" placeholder="03xx xxxxxxx"></div>
-      <div class="col-6"><label class="form-label">WhatsApp <span class="small text-body-secondary">(if different)</span></label><input name="whatsapp" type="tel" class="form-control" value="${esc(p.whatsapp)}"></div>
-      <div class="col-12"><label class="form-label">${kind === 'customers' ? 'Village / address' : 'Address'}</label><input name="address" class="form-control" value="${esc(p.address)}"></div>
-      <div class="col-12"><label class="form-label">Email</label><input name="email" type="email" class="form-control" value="${esc(p.email)}"></div>
-      <div class="col-6"><label class="form-label">Opening ${LABEL[kind][2].toLowerCase()}</label><input name="openingBalance" class="form-control" inputmode="decimal" value="${p.openingBalance || ''}" placeholder="0"><div class="form-text">Use a negative amount for an advance.</div></div>
-      <div class="col-6"><label class="form-label">As of date</label><input name="openingDate" type="date" class="form-control" value="${esc(p.openingDate || today())}"></div>
-      <div class="col-12"><label class="form-label">Note</label><textarea name="note" class="form-control" rows="2">${esc(p.note)}</textarea></div>
-      ${party ? `<div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="active" id="pa-active" ${p.active ? 'checked' : ''}><label class="form-check-label" for="pa-active">Active</label></div></div>` : ''}
+    title: party ? 'Edit party' : 'New party',
+    body: `<div class="row g-3">
+      ${UI.field('Name *', UI.input('name', p.name, { attrs: 'maxlength="80" required', ph: 'Person or company' }))}
+      ${UI.field('Phone', UI.input('phone', p.phone, { type: 'tel', ph: '03xx xxxxxxx' }), { cls: 'col-12' })}
+      ${UI.field('This party is a', UI.seg('type', [{ value: 'customer', label: 'Buyer', icon: 'person' }, { value: 'supplier', label: 'Seller', icon: 'truck' }, { value: 'both', label: 'Both' }], p.type || type), { hint: 'Buyers buy your birds and eggs. Sellers sell you feed, chicks and medicine.' })}
+      ${UI.field('City / address', UI.input('address', p.address))}
+      <div class="col-12"><div class="p-card mb-0" style="background:var(--c-surface-2)"><div class="fw-bold mb-2">Opening balance <span class="small text-muted-2">(money already owed before you started using the app)</span></div>
+        <div class="row g-2">
+          <div class="col-12">${UI.seg('dir', [{ value: 'get', label: 'They owe me' }, { value: 'pay', label: 'I owe them' }], ob < 0 ? 'pay' : 'get')}</div>
+          ${UI.field('Amount', UI.numInput('amount', Math.abs(ob) || ''), { cls: 'col-6' })}
+          ${UI.field('As of', UI.input('date', p.openingDate || today(), { type: 'date' }), { cls: 'col-6' })}
+        </div></div></div>
+      ${UI.field('Note', `<textarea name="note" class="form-control" rows="2">${esc(p.note)}</textarea>`)}
+      ${party ? `<div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="active" id="pa-active" ${p.active !== false ? 'checked' : ''}><label class="form-check-label" for="pa-active">Active</label></div></div>` : ''}
     </div>`,
-    onSubmit: (v) => Posting.saveParty(kind, { ...v, id: party?.id, active: party ? v.active : true }),
+    onSubmit: async (v) => {
+      const name = clean(v.name, 80); if (!name) throw new Error('Please enter a name.');
+      const dup = S.all('parties').find((x) => lc(x.name) === lc(name) && x.id !== party?.id);
+      if (dup) throw new Error('A party with this name already exists.');
+      const amt = Math.abs(UI.val(v.amount));
+      return S.save('parties', { ...p, id: party?.id, name, phone: clean(v.phone, 30), address: clean(v.address), type: v.type, note: clean(v.note, 400),
+        openingBalance: v.dir === 'pay' ? -amt : amt, openingDate: v.date || today(), active: party ? !!v.active : true });
+    },
   });
 }
 
-// Picker returning a party, null (none) or undefined (cancelled).
-export async function partyPicker(kind, { noneLabel = null } = {}) {
-  const bal = await Posting.allBalances();
+// Picker: resolves to a party, null (none) or undefined (cancelled). role: 'customer' | 'supplier' | null
+export async function partyPicker({ role = null, noneLabel = null, title } = {}) {
   const r = await UI.pick({
-    title: `Select ${LABEL[kind][0].toLowerCase()}`, noneLabel,
-    placeholder: 'Search name or phone…',
-    addNew: canEdit(kind) ? { label: `New ${LABEL[kind][0].toLowerCase()}`, create: () => editParty(kind) } : null,
-    search: async (q) => Catalog.searchParties(kind, q).map((p) => {
-      const b = bal.get(Posting.partyAccount(kind, p.id))?.balance || 0;
-      return { id: p.id, title: p.name, subtitle: p.phone || p.email || '', right: b ? balText(b, kind === 'customers').replace(/&amp;/g, '&') : '', value: p };
-    }),
+    title: title || (role === 'supplier' ? 'Choose seller' : role === 'customer' ? 'Choose buyer' : 'Choose party'),
+    noneLabel, placeholder: 'Search name or phone…',
+    addNew: Auth.can('party.edit') ? { label: role === 'supplier' ? 'New seller' : 'New buyer', create: () => editParty(null, { type: role || 'customer' }) } : null,
+    search: async (q) => {
+      const ql = lc(q);
+      return S.all('parties').filter((p) => p.active !== false && (!role || p.type === 'both' || p.type === role) && (!ql || lc(`${p.name} ${p.phone}`).includes(ql)))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((p) => { const b = Calc.partyBalance(p.id); return { title: p.name, subtitle: p.phone || TYPES[p.type], right: b > 0.5 ? `Get ${fmtNum(b)}` : b < -0.5 ? `Pay ${fmtNum(-b)}` : '', value: p }; });
+    },
   });
   if (r === undefined || r === null) return r;
-  return r.value || r; // created parties are returned directly
+  return r.value;
 }
 
-async function renderList(el, kind) {
-  const [one, many, balLabel] = LABEL[kind];
+const waText = (p, bal) => {
+  const biz = getSettings().business.name; const ur = getSettings().language === 'ur';
+  if (ur) return `السلام علیکم ${p.name}،\n${biz} کے حساب کے مطابق آپ کے ذمے ${getSettings().currency} ${fmtNum(bal)} باقی ہیں۔ براہ کرم جلد ادائیگی کر دیں۔\nشکریہ`;
+  return `Assalam o Alaikum ${p.name},\nAs per ${biz} records, ${getSettings().currency} ${fmtNum(bal)} is pending from you. Please clear it soon.\nThank you.`;
+};
+
+function statementRows(id) {
+  let run = 0;
+  return Calc.eventsOfParty(id).map((e) => {
+    run += e.delta;
+    return { date: e.date, label: e.opening ? 'Opening balance' : txnTitle(e.txn), sub: e.txn?.note || '', debit: e.delta > 0 ? e.delta : 0, credit: e.delta < 0 ? -e.delta : 0, balance: run };
+  });
+}
+
+async function renderList(el) {
   const $el = $(el);
-  $el.html(UI.pageHeader(many, canEdit(kind) ? `<button class="btn btn-primary btn-sm btn-add"><i class="bi bi-plus-lg"></i> Add</button>` : '') + `
-    <div class="filters"><input type="search" class="form-control flex-grow-2 q" placeholder="Search ${many.toLowerCase()}…">
-      <select class="form-select f-status"><option value="active">Active</option><option value="balance">With balance</option><option value="inactive">Inactive</option><option value="all">All</option></select></div>
-    <div class="small text-body-secondary mb-2 summary"></div>
+  const can = Auth.can('party.edit');
+  const { get, pay } = Calc.receivablesPayables();
+  const ag = Calc.aging('get');
+  $el.html(`${UI.pageHeader('Parties', can ? '<button class="btn btn-primary btn-add"><i class="bi bi-plus-lg"></i>Add</button>' : '')}
+    ${Auth.seesMoney() ? `<div class="tiles"><div class="tile good"><div class="stat-l"><i class="bi bi-arrow-down-circle"></i>Money to get</div><div class="stat-v money">${money(get)}</div>
+      <div class="stat-s">${ag.total ? `0–7d ${fmtNum(ag.d7)} · 8–30d ${fmtNum(ag.d30)} · 30d+ ${fmtNum(ag.d30p)}` : 'Nobody owes you'}</div></div>
+      <div class="tile bad"><div class="stat-l"><i class="bi bi-arrow-up-circle"></i>Money to pay</div><div class="stat-v money">${money(pay)}</div></div></div>` : ''}
+    <div class="seg-tabs"><button class="active" data-f="all">All</button><button data-f="get">To get</button><button data-f="pay">To pay</button><button data-f="customer">Buyers</button><button data-f="supplier">Sellers</button></div>
+    <input type="search" class="form-control mb-3 q" placeholder="Search name or phone…">
     <div class="list-card list"></div>`);
-  const bal = await Posting.allBalances();
-  const debitNormal = kind === 'customers';
+  let f = 'all';
   const draw = () => {
-    const q = $el.find('.q').val().toLowerCase();
-    const f = $el.find('.f-status').val();
-    const list = Catalog.allParties(kind).filter((p) => {
-      const b = bal.get(Posting.partyAccount(kind, p.id))?.balance || 0;
-      if (f === 'active' && !p.active) return false;
-      if (f === 'inactive' && p.active) return false;
-      if (f === 'balance' && Math.abs(b) < 0.005) return false;
-      return !q || `${p.name} ${p.phone} ${p.email}`.toLowerCase().includes(q);
-    }).sort((a, b) => a.name.localeCompare(b.name));
-    const total = list.reduce((s, p) => s + (bal.get(Posting.partyAccount(kind, p.id))?.balance || 0), 0);
-    $el.find('.summary').html(`${list.length} ${many.toLowerCase()} · Total ${balLabel.toLowerCase()}: <b>${balText(total, debitNormal)}</b>`);
-    pager($el.find('.list'), list, (p) => {
-      const b = bal.get(Posting.partyAccount(kind, p.id))?.balance || 0;
-      return `<a class="list-row" href="#/${kind}/${encodeURIComponent(p.id)}">
-        <div class="thumb"><i class="bi bi-${kind === 'customers' ? 'person' : 'truck'}"></i></div>
-        <div class="main"><div class="title">${esc(p.name)} ${p.active ? '' : '<span class="badge text-bg-secondary">Inactive</span>'}</div><div class="sub">${esc(p.phone || p.email || '—')}</div></div>
-        <div class="end"><div class="fw-semibold money ${Math.abs(b) > 0.005 ? '' : 'text-body-secondary'}">${balText(b, debitNormal)}</div></div></a>`;
-    }, 50, UI.emptyState(`No ${many.toLowerCase()} found`, 'people', canEdit(kind) ? `<button class="btn btn-primary btn-sm mt-3 btn-add">Add ${one.toLowerCase()}</button>` : ''));
+    const q = lc($el.find('.q').val());
+    const list = S.all('parties').filter((p) => {
+      const b = Calc.partyBalance(p.id);
+      if (f === 'get' && b <= 0.5) return false;
+      if (f === 'pay' && b >= -0.5) return false;
+      if ((f === 'customer' || f === 'supplier') && p.type !== f && p.type !== 'both') return false;
+      return !q || lc(`${p.name} ${p.phone}`).includes(q);
+    }).sort((a, b) => Math.abs(Calc.partyBalance(b.id)) - Math.abs(Calc.partyBalance(a.id)) || a.name.localeCompare(b.name));
+    pager($el.find('.list'), list, (p) => `<a class="list-row" href="#/parties/${encodeURIComponent(p.id)}"><span class="ico ${p.type === 'supplier' ? 'b' : 'g'}"><i class="bi bi-${typeIcon[p.type]}"></i></span>
+      <div class="main"><div class="title">${esc(p.name)} ${p.active === false ? '<span class="pill">Inactive</span>' : ''}</div><div class="sub">${esc(p.phone || TYPES[p.type])}</div></div>
+      <div class="end">${Auth.seesMoney() ? balanceText(Calc.partyBalance(p.id)) : ''}</div></a>`, 50,
+    UI.emptyState('No parties yet', 'people', can ? '<button class="btn btn-primary btn-add">Add your first party</button>' : ''));
   };
   draw();
-  $el.on('input', '.q', debounce(draw, 150));
-  $el.on('change', '.f-status', draw);
-  $el.on('click', '.btn-add', async () => { const p = await editParty(kind); if (p) location.hash = `#/${kind}/${p.id}`; });
+  $el.on('click', '.seg-tabs button', function () { f = this.dataset.f; $el.find('.seg-tabs button').removeClass('active'); $(this).addClass('active'); draw(); });
+  $el.on('input', '.q', debounce(draw, 120));
+  $el.on('click', '.btn-add', async () => { const p = await editParty(); if (p) location.hash = `#/parties/${p.id}`; });
 }
 
-async function renderDetail(el, kind, id) {
-  const [one, many, balLabel] = LABEL[kind];
-  const $el = $(el).off();
-  const p = Catalog.party(kind, id);
-  if (!p) { $el.html(UI.pageHeader(one, '', `#/${kind}`) + UI.emptyState(`${one} not found`, 'person-x')); return; }
-  const acc = Posting.partyAccount(kind, id);
-  const debitNormal = kind === 'customers';
-  let from = monthStart(); let to = today();
-  const payType = kind === 'customers' ? 'receipt' : 'payment';
-  const canPay = Auth.can(payType === 'receipt' ? 'voucher.create' : 'account.manage');
-  $el.html(UI.pageHeader(p.name, `
-      ${canEdit(kind) ? `<button class="btn btn-light btn-sm btn-edit" title="Edit"><i class="bi bi-pencil"></i></button>` : ''}
-      ${Auth.can('party.delete') ? `<button class="btn btn-light btn-sm btn-del" title="Delete"><i class="bi bi-trash"></i></button>` : ''}`, `#/${kind}`) + `
-    <div class="card stat-card mb-3"><div class="card-body d-flex flex-wrap align-items-center gap-3">
-      <div class="flex-grow-1"><div class="stat-label">${balLabel} balance</div><div class="stat-value money bal"></div>
-        <div class="small text-body-secondary">${esc([p.phone, p.email, p.address].filter(Boolean).join(' · ') || 'No contact details')}</div></div>
+async function renderDetail(el, id, setTitle) {
+  const $el = $(el);
+  const p = S.get('parties', id);
+  if (!p) { $el.html(UI.pageHeader('Party', '', '#/parties') + UI.emptyState('Party not found', 'person-x')); return; }
+  setTitle(p.name);
+  const bal = Calc.partyBalance(id);
+  const rows = statementRows(id);
+  const canMoney = Auth.can('cash.add');
+  $el.html(`${UI.pageHeader(p.name, `${Auth.can('party.edit') ? '<button class="btn btn-light btn-icon btn-edit" aria-label="Edit"><i class="bi bi-pencil"></i></button>' : ''}`, '#/parties', `${TYPES[p.type]}${p.phone ? ' · ' + p.phone : ''}`)}
+    <div class="p-card"><div class="d-flex flex-wrap align-items-center gap-3">
+      <div class="flex-grow-1"><div class="text-muted-2 small fw-bold">${bal > 0.5 ? 'They owe you' : bal < -0.5 ? 'You owe them' : 'Balance'}</div><div class="fs-2 fw-bold money ${bal > 0.5 ? 'text-pos' : bal < -0.5 ? 'text-neg' : ''}">${money(Math.abs(bal))}</div>
+        <div class="small text-muted-2">${esc([p.address, p.note].filter(Boolean).join(' · '))}</div></div>
       <div class="d-flex gap-2 flex-wrap">
-        ${canPay ? `<button class="btn btn-success btn-pay"><i class="bi bi-cash-coin me-1"></i>${kind === 'customers' ? 'Receive payment' : 'Make payment'}</button>` : ''}
-        ${kind === 'customers' && Auth.can('sale.create') ? `<button class="btn btn-outline-primary btn-sell"><i class="bi bi-cart-plus me-1"></i>New sale</button>` : ''}
-        <button class="btn btn-outline-secondary btn-print"><i class="bi bi-printer me-1"></i>Statement</button>
-        <div class="dropdown"><button class="btn btn-success dropdown-toggle" data-bs-toggle="dropdown"><i class="bi bi-whatsapp me-1"></i>WhatsApp</button>
-          <ul class="dropdown-menu dropdown-menu-end">
-            ${kind === 'customers' ? '<li><button class="dropdown-item btn-wa-remind"><i class="bi bi-bell me-2"></i>Balance / credit reminder</button></li>' : ''}
-            <li><button class="dropdown-item btn-wa-stmt"><i class="bi bi-journal-text me-2"></i>Ledger statement (selected period)</button></li>
-            <li><button class="dropdown-item btn-wa-chat"><i class="bi bi-chat-dots me-2"></i>Blank message</button></li>
-          </ul></div>
-      </div></div></div>
-    ${p.active ? '' : '<div class="alert alert-secondary py-2">This account is inactive.</div>'}
-    <div class="aging mb-3"></div>
-    <h2 class="h6">Ledger</h2>
-    ${dateFilter(from, to)}
-    <div class="card"><div class="card-body p-0 ledger"></div></div>`);
-  let led;
-  const load = async () => {
-    const total = await Posting.accountBalance(acc);
-    $el.find('.bal').html(balText(total, debitNormal));
-    led = await Posting.ledger(acc, from, to);
-    $el.find('.ledger').html(ledgerTable(led, { debitNormal }));
-    if (kind === 'customers') {
-      const a = (await Posting.customerAging()).get(id);
-      $el.find('.aging').html(a && a.open.length ? `<h2 class="h6">Unpaid bills ${a.overdue > 0.004 ? `<span class="badge text-bg-danger">Overdue ${fmtNum(a.overdue)}</span>` : ''}</h2>
-        <div class="list-card">${a.open.map((o) => `<div class="list-row"><div class="main"><div class="title">${esc(o.refNo || 'Opening balance')}</div><div class="sub">${fmtDate(o.date)} · ${o.days} day(s) old${o.dueDate ? ` · due <span class="${o.dueDate < today() ? 'text-danger fw-semibold' : ''}">${fmtDate(o.dueDate)}</span>` : ''}</div></div><div class="end fw-semibold money">${fmtNum(o.amount)}</div></div>`).join('')}</div>` : '');
-    }
-  };
-  await load();
-  bindDateFilter($el, (f, t) => { from = f; to = t; load(); });
-  $el.on('click', '.btn-edit', async () => { if (await editParty(kind, Catalog.party(kind, id))) renderDetail(el, kind, id); });
-  $el.on('click', '.btn-del', async () => {
-    if (!await UI.confirmDialog(`Delete ${p.name} permanently? All transactions will be deleted. This cannot be undone.`, { okLabel: 'Delete permanently', okClass: 'btn-danger' })) return;
-    try { await Posting.deleteParty(kind, id); UI.toast(`✅ ${one} and all data deleted permanently`); location.hash = `#/${kind}`; } catch (e) { UI.toastError(e); }
-  });
-  $el.on('click', '.btn-pay', async () => {
-    const { newVoucher } = await import('./vouchers.js');
-    if (await newVoucher({ type: payType, counterAccountId: acc })) load();
-  });
-  $el.on('click', '.btn-sell', () => {
-    localStorage.setItem('pos.draft.sale', JSON.stringify({ ...JSON.parse(localStorage.getItem('pos.draft.sale') || '{}'), mode: 'sale', partyId: id, partyName: p.name }));
-    location.hash = '#/pos';
-  });
-  const WA = () => import('../services/whatsapp.js');
-  $el.on('click', '.btn-wa-remind', async () => (await WA()).sendReminder(id));
-  $el.on('click', '.btn-wa-stmt', async () => (await WA()).sendStatement(kind, id, from, to));
-  $el.on('click', '.btn-wa-chat', async () => { const w = await WA(); w.compose({ name: p.name, phone: w.partyPhone(Catalog.party(kind, id)), text: `Dear ${p.name},\n\n— ${getSettings().business.name}`, partyKind: kind, partyId: id }); });
-  $el.on('click', '.btn-print', () => {
-    const b = getSettings().business;
-    printHTML(`<div class="print-report"><h2>${esc(b.name)}</h2><div>${esc(one)} statement: <b>${esc(p.name)}</b> ${esc(p.phone || '')}</div>
-      <div>Period: ${esc(from)} to ${esc(to)}</div><br>${ledgerTable(led, { debitNormal })}</div>`, { page: 'A4' });
+        ${canMoney ? `<button class="btn btn-success btn-recv"><i class="bi bi-box-arrow-in-down"></i>Receive</button><button class="btn btn-outline-primary btn-paid"><i class="bi bi-box-arrow-up"></i>Pay</button>` : ''}
+        <button class="btn btn-light btn-share"><i class="bi bi-whatsapp"></i>Share</button><button class="btn btn-light btn-print"><i class="bi bi-printer"></i>PDF</button></div></div></div>
+    ${p.active === false ? '<div class="alert alert-secondary">This party is inactive.</div>' : ''}
+    <h2 class="sec-title"><i class="bi bi-journal-text"></i>Statement</h2>
+    <div class="p-card p-0 overflow-hidden" id="stmt"></div>`);
+  const tail = rows.slice(-100); // long histories show the latest 100 entries after the balance before them
+  const before = tail.length && tail.length < rows.length ? tail[0].balance - (tail[0].debit - tail[0].credit) : 0;
+  $el.find('#stmt').html(ledgerTable(tail, { opening: before, closing: bal, showOpening: tail.length < rows.length }));
+  $el.on('click', '.btn-edit', async () => { await editParty(p); });
+  const M = () => import('./money.js');
+  $el.on('click', '.btn-recv', async () => (await M()).cashForm('receive', { partyId: id }));
+  $el.on('click', '.btn-paid', async () => (await M()).cashForm('pay', { partyId: id }));
+  $el.on('click', '.btn-print', () => printHTML(`<div class="pr-kv"><div>Party<b>${esc(p.name)}</b></div><div>Phone<b>${esc(p.phone || '-')}</b></div><div>Balance<b>${bal >= 0 ? 'To get' : 'To pay'} ${money(Math.abs(bal))}</b></div></div>${ledgerTable(rows, { closing: bal })}`, { title: `Statement: ${p.name}` }));
+  $el.on('click', '.btn-share', async () => {
+    const pick = await UI.actionSheet('Send on WhatsApp', [
+      bal > 0.5 && { icon: 'bell', label: 'Payment reminder', sub: 'Politely ask for the pending amount', onClick: () => shareWhatsApp(waText(p, bal), p.phone) },
+      { icon: 'journal-text', label: 'Last 10 entries', onClick: () => shareWhatsApp(`${getSettings().business.name}\n${p.name}\n` + rows.slice(-10).map((r) => `${r.date}  ${r.label}  ${r.debit ? '+' + fmtNum(r.debit) : '-' + fmtNum(r.credit)}`).join('\n') + `\nBalance: ${fmtNum(bal)}`, p.phone) },
+    ]);
+    return pick;
   });
 }
 
 export default {
-  async render(el, { route, params, setTitle }) {
-    const kind = route;
-    if (params[0]) {
-      await renderDetail(el, kind, params[0]);
-      setTitle(LABEL[kind][0]);
-    } else await renderList(el, kind);
+  live: true,
+  async render(el, { params, setTitle }) {
+    if (params[0]) await renderDetail(el, params[0], setTitle); else await renderList(el);
   },
 };
-

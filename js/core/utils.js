@@ -1,15 +1,19 @@
 // Small, dependency-free helpers shared by all modules.
 
-// Locale for dates: Urdu names with Latin digits in Urdu mode, browser default otherwise.
-export const dateLocale = () => { try { return JSON.parse(localStorage.getItem('pos.settings') || '{}').language === 'ur' ? 'ur-PK-u-nu-latn' : undefined; } catch { return undefined; } };
+export const isUrdu = () => { try { return JSON.parse(localStorage.getItem('pm.settings') || '{}').language === 'ur'; } catch { return false; } };
+// Urdu month/day names with Latin digits in Urdu mode, browser default otherwise.
+export const dateLocale = () => (isUrdu() ? 'ur-PK-u-nu-latn' : 'en-GB');
+
 export const uuid = () =>
   (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = (crypto.getRandomValues(new Uint8Array(1))[0] & 15);
     return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
   }));
 
+export const round0 = (n) => Math.round(Number(n) || 0);
+export const round1 = (n) => Math.round((Number(n) + Number.EPSILON) * 10) / 10;
 export const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
-export const round3 = (n) => Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
+export const sum = (list, fn = (x) => x) => list.reduce((a, x) => a + (Number(fn(x)) || 0), 0);
 
 export function num(v, def = 0) {
   if (v === null || v === undefined || v === '') return def;
@@ -17,38 +21,60 @@ export function num(v, def = 0) {
   return Number.isFinite(n) ? n : def;
 }
 
+// ---------- dates (always local 'YYYY-MM-DD' strings) ----------
 const pad = (n) => String(n).padStart(2, '0');
-export function localDate(d = new Date()) {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
+export const localDate = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const today = () => localDate();
 export const nowISO = () => new Date().toISOString();
-export function monthStart(dateStr = today()) { return dateStr.slice(0, 8) + '01'; }
-export function fmtDate(dateStr) {
-  if (!dateStr) return '';
-  const d = new Date(dateStr.length === 10 ? dateStr + 'T00:00:00' : dateStr);
-  return d.toLocaleDateString(dateLocale(), { day: '2-digit', month: 'short', year: 'numeric' });
+const parse = (s) => new Date(s + 'T00:00:00');
+export const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return localDate(d); };
+export const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 86400000);
+export const monthStart = (s = today()) => s.slice(0, 8) + '01';
+export const monthKey = (s) => s.slice(0, 7);
+export const daysInMonth = (key) => { const [y, m] = key.split('-').map(Number); return new Date(y, m, 0).getDate(); };
+export function weekStart(s = today()) { const d = parse(s); const wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() - wd); return localDate(d); }
+export function fmtDate(s, opts = { day: '2-digit', month: 'short', year: 'numeric' }) {
+  if (!s) return '';
+  return new Date(s.length === 10 ? s + 'T00:00:00' : s).toLocaleDateString(dateLocale(), opts);
 }
+export const fmtDay = (s) => fmtDate(s, { day: 'numeric', month: 'short' });
+export const fmtWeekday = (s) => fmtDate(s, { weekday: 'short' });
 export function fmtDateTime(iso) {
   if (!iso) return '';
-  return new Date(iso).toLocaleString(dateLocale(), { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
-export function fmtTime(iso) {
-  return iso ? new Date(iso).toLocaleTimeString(dateLocale(), { hour: '2-digit', minute: '2-digit' }) : '';
+  return new Date(iso).toLocaleString(dateLocale(), { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
-const moneyFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const qtyFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
-export const fmtNum = (n) => moneyFmt.format(round2(n || 0));
-export const fmtQty = (n) => qtyFmt.format(round3(n || 0));
+// ---------- numbers: lakh/crore grouping as used in Pakistan (1,00,000) ----------
+const intFmt = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+const f1Fmt = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 1 });
+const f2Fmt = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const fmtNum = (n) => intFmt.format(Math.round(Number(n) || 0));
+export const fmtDec = (n, d = 1) => (d === 0 ? intFmt : d === 2 ? f2Fmt : f1Fmt).format(Number(n) || 0);
+export const fmtPct = (n, d = 1) => `${fmtDec(n, d)}%`;
+export function fmtCompact(n) {
+  const v = Math.abs(Number(n) || 0); const s = n < 0 ? '-' : '';
+  if (v >= 1e7) return `${s}${f2Fmt.format(v / 1e7).replace(/\.?0+$/, '')} Cr`;
+  if (v >= 1e5) return `${s}${f2Fmt.format(v / 1e5).replace(/\.?0+$/, '')} Lac`;
+  if (v >= 1e4) return `${s}${f1Fmt.format(v / 1e3)}k`;
+  return s + intFmt.format(v);
+}
 
 const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC_MAP[c]);
+export const lc = (s) => String(s ?? '').trim().toLowerCase();
+export const clean = (s, max = 200) => String(s ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
 
 export function debounce(fn, ms = 200) {
   let t;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
+
+export const groupBy = (list, key) => {
+  const m = new Map();
+  const fn = typeof key === 'function' ? key : (x) => x[key];
+  for (const x of list) { const k = fn(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); }
+  return m;
+};
 
 export function downloadFile(filename, content, mime = 'application/octet-stream') {
   const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
@@ -60,33 +86,14 @@ export function downloadFile(filename, content, mime = 'application/octet-stream
 }
 
 export function toCSV(rows) {
-  return rows.map((r) => r.map((v) => {
+  return '﻿' + rows.map((r) => r.map((v) => {
     const s = String(v ?? '');
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }).join(',')).join('\r\n');
 }
 
-const loadedScripts = new Map();
-export function loadScript(src, timeoutMs = 15000) {
-  if (loadedScripts.has(src)) return loadedScripts.get(src);
-  const p = new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    const timer = setTimeout(() => { s.remove(); reject(new Error('Timed out loading ' + src)); }, timeoutMs);
-    s.src = src; s.async = true; s.crossOrigin = 'anonymous';
-    s.onload = () => { clearTimeout(timer); resolve(); };
-    s.onerror = () => { clearTimeout(timer); s.remove(); reject(new Error('Failed to load ' + src)); };
-    document.head.appendChild(s);
-  });
-  loadedScripts.set(src, p);
-  p.catch(() => loadedScripts.delete(src));
-  return p;
-}
-
-export const lc = (s) => String(s ?? '').trim().toLowerCase();
-export const clean = (s, max = 200) => String(s ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
-
-// Resize & compress an image file to a small JPEG data URL (for product images).
-export function compressImage(file, maxSize = 320, quality = 0.72) {
+// Resize & compress an image file to a small JPEG data URL (bill / challan photos).
+export function compressImage(file, maxSize = 900, quality = 0.7) {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) return reject(new Error('Not an image file'));
     const img = new Image();

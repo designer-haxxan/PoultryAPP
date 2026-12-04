@@ -1,81 +1,64 @@
-// Application bootstrap: service worker, database, authentication gate, navigation and routing.
+// Application bootstrap: service worker, database, sign-in gate, navigation and routing.
 import { CONFIG } from './config.js';
 import { applyTheme, getSettings, saveSettings } from './core/settings.js';
-import { t } from './core/i18n.js';
 import { initLang } from './core/lang.js';
 import * as UI from './core/ui.js';
 import { esc } from './core/utils.js';
 import { openDB } from './db/idb.js';
 import * as Auth from './services/auth.js';
-import * as Catalog from './services/catalog.js';
-import { buildLoginScene } from './core/fx.js';
-
-// GitHub update checker
-async function checkForUpdates() {
-  try {
-    const response = await fetch('https://api.github.com/repos/designer-haxxan/AgriSale/releases/latest');
-    if (!response.ok) return null;
-    const latest = await response.json();
-    const latestVersion = latest.tag_name?.replace(/^v/, '') || '';
-    const currentVersion = CONFIG.APP_VERSION;
-    if (latestVersion && latestVersion > currentVersion) {
-      return { newVersion: latestVersion, downloadUrl: latest.html_url, releaseNotes: latest.body };
-    }
-  } catch (e) {
-    console.warn('Update check failed:', e);
-  }
-  return null;
-}
+import * as S from './services/store.js';
+import * as Calc from './services/calc.js';
 
 const $ = window.jQuery;
 
-// Route table: name → [loader, title, permission|null, icon, menu section]
+// Route table: name → [loader, title, permission (or any-of list) | null, icon, menu section]
 const ROUTES = {
-  dashboard: [() => import('./modules/dashboard.js'), 'Dashboard', null, 'house', 'Main'],
-  pos: [() => import('./modules/pos.js'), 'New Sale', 'sale.create', 'cart-plus', 'Main'],
-  sales: [() => import('./modules/documents.js'), 'Sales', null, 'receipt', 'Main'],
-  purchase: [() => import('./modules/pos.js'), 'New Purchase', 'purchase.manage', null, null],
-  purchases: [() => import('./modules/documents.js'), 'Purchases', 'purchase.manage', 'bag', 'Main'],
-  returns: [() => import('./modules/documents.js'), 'Returns', null, 'arrow-return-left', 'Main'],
-  products: [() => import('./modules/products.js'), 'Products', null, 'box-seam', 'Inventory'],
-  stock: [() => import('./modules/stock.js'), 'Stock', null, 'boxes', 'Inventory'],
-  expiry: [() => import('./modules/stock.js'), 'Expiry & batches', null, 'hourglass-split', 'Inventory'],
-  customers: [() => import('./modules/parties.js'), 'Customers', null, 'people', 'Parties'],
-  suppliers: [() => import('./modules/parties.js'), 'Suppliers', 'purchase.manage', 'truck', 'Parties'],
-  whatsapp: [() => import('./modules/whatsapp.js'), 'WhatsApp', null, 'whatsapp', 'Parties'],
-  vouchers: [() => import('./modules/vouchers.js'), 'Cash Book & Payments', 'voucher.create', 'cash-coin', 'Accounts'],
-  accounts: [() => import('./modules/accounts.js'), 'Accounts', 'account.manage', 'bank', 'Accounts'],
-  reports: [() => import('./reports/reports.js'), 'Reports', 'reports.view', 'bar-chart-line', 'Accounts'],
-  backup: [() => import('./modules/backup.js'), 'Backup & Restore', 'backup.export', 'cloud-arrow-down', 'Administration'],
-  settings: [() => import('./modules/settings.js'), 'Settings', null, 'gear', 'Administration'],
+  home: [() => import('./modules/home.js'), 'Home', null, 'house-door', 'Farm'],
+  daily: [() => import('./modules/daily.js'), 'Daily log', ['daily.edit', 'daily.view'], 'journal-check', 'Farm'],
+  flocks: [() => import('./modules/flocks.js'), 'Flocks', 'flock.view', 'egg-fried', 'Farm'],
+  health: [() => import('./modules/health.js'), 'Health & vaccines', 'flock.view', 'shield-plus', 'Farm'],
+  stock: [() => import('./modules/stock.js'), 'Feed & stock', 'stock.view', 'basket2', 'Farm'],
+  money: [() => import('./modules/money.js'), 'Money', 'money.view', 'cash-stack', 'Money'],
+  parties: [() => import('./modules/parties.js'), 'Parties', ['party.view', 'money.view'], 'people', 'Money'],
+  accounts: [() => import('./modules/accounts.js'), 'Cash & banks', 'money.view', 'bank', 'Money'],
+  partners: [() => import('./modules/partners.js'), 'Partners', 'partner.view', 'person-heart', 'Money'],
+  team: [() => import('./modules/team.js'), 'Team & salary', ['team.view', 'attendance.edit'], 'person-badge', 'Team'],
+  assets: [() => import('./modules/assets.js'), 'Assets', 'money.view', 'tools', 'Team'],
+  rates: [() => import('./modules/rates.js'), 'Market rates', null, 'graph-up-arrow', 'Insights'],
+  reports: [() => import('./modules/reports.js'), 'Reports', 'report.view', 'bar-chart-line', 'Insights'],
+  more: [() => import('./modules/more.js'), 'More', null, 'grid', null],
+  settings: [() => import('./modules/settings.js'), 'Settings', null, 'gear', 'Admin'],
+  backup: [() => import('./modules/backup.js'), 'Backup & restore', 'backup', 'cloud-arrow-down', 'Admin'],
 };
-const FOCUS_ROUTES = new Set(['pos', 'purchase']);
+export const routeInfo = ROUTES;
+const allowed = (perm) => !perm || (Array.isArray(perm) ? perm.some(Auth.can) : Auth.can(perm));
+export const canOpen = (name) => !!ROUTES[name] && allowed(ROUTES[name][2]);
 
-let currentModule = null;
-let routeToken = 0;
-let deferredInstall = null;
+let currentModule = null; let currentCtx = null; let routeToken = 0; let deferredInstall = null;
 
 function showView(name) {
   $('#splash').addClass('d-none');
-  $('#view-login').toggleClass('d-none', name !== 'login');
+  $('#view-auth').toggleClass('d-none', name !== 'auth');
   $('#view-app').toggleClass('d-none', name !== 'app');
 }
-
 function fatal(msg) {
   console.error('FATAL:', msg);
-  $('#splash-error').html(`<strong>Error:</strong> ${msg}<br><small>Please refresh the page or clear your browser cache.</small>`).css('color', '#dc3545');
+  $('#splash-error').text(msg);
   $('#splash .spinner-border').addClass('d-none');
 }
 
-// ---------- Service worker & install ----------
+// ---------- service worker & install ----------
 function registerSW() {
-  if (!('serviceWorker' in navigator)) return;
-  if (location.protocol === 'file:') return;
+  if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
+  // While developing on this computer the offline cache would hide edits, so it is only used with ?sw=1.
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && !location.search.includes('sw=1')) {
+    navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())); caches?.keys().then((ks) => ks.forEach((k) => caches.delete(k)));
+    return;
+  }
   navigator.serviceWorker.register('service-worker.js').then((reg) => {
     const promptUpdate = (w) => {
       const $t = $(`<div class="toast show text-bg-dark border-0" role="alert"><div class="d-flex align-items-center p-2 gap-2">
-        <div class="toast-body py-1">A new version is available.</div>
-        <button class="btn btn-sm btn-primary ms-auto">Update</button></div></div>`);
+        <div class="toast-body py-1">A new version is available.</div><button class="btn btn-sm btn-primary ms-auto">Update</button></div></div>`);
       $t.find('button').on('click', () => w.postMessage({ type: 'SKIP_WAITING' }));
       $('#toast-container').append($t);
     };
@@ -86,223 +69,193 @@ function registerSW() {
     });
     setInterval(() => navigator.onLine && reg.update().catch(() => {}), 60 * 60 * 1000);
   }).catch((e) => console.warn('Service worker registration failed:', e));
-  // Reload only when an update replaced an existing worker (not on the very first install).
-  const hadController = !!navigator.serviceWorker.controller;
-  let reloading = false;
+  const hadController = !!navigator.serviceWorker.controller; let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloading) { reloading = true; location.reload(); } });
 }
-
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; $('#install-btn').removeClass('d-none'); });
-window.addEventListener('appinstalled', () => { deferredInstall = null; $('#install-btn').addClass('d-none'); UI.toast('App installed'); });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; });
+window.addEventListener('appinstalled', () => { deferredInstall = null; UI.toast('App installed'); });
+export const canInstall = () => !!deferredInstall;
 export async function promptInstall() {
   if (!deferredInstall) return false;
-  deferredInstall.prompt();
-  await deferredInstall.userChoice;
-  deferredInstall = null; $('#install-btn').addClass('d-none');
-  return true;
+  deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; return true;
 }
-export const canInstall = () => !!deferredInstall;
 
-// ---------- Connection badge ----------
-function renderConn(status) {
-  const map = { online: ['wifi', t('online')], offline: ['wifi-off', t('offline')] };
-  const [icon, label] = map[status] || map.offline;
-  $('#conn-badge').attr('class', `badge rounded-pill conn-${status}`).html(`<i class="bi bi-${icon}"></i> <span>${label}</span>`);
-  const offlineText = t('offline');
-  $('#login-conn').html(navigator.onLine ? `<i class="bi bi-wifi text-success"></i> ${t('online')}` : `<i class="bi bi-wifi-off text-danger"></i> ${offlineText}`);
-}
-window.addEventListener('online', () => renderConn('online'));
-window.addEventListener('offline', () => renderConn('offline'));
+function renderConn() { $('#conn-dot').toggleClass('off', !navigator.onLine).attr('title', navigator.onLine ? 'Online' : 'Offline'); }
+window.addEventListener('online', renderConn); window.addEventListener('offline', renderConn);
 
-// ---------- Navigation ----------
+// ---------- navigation ----------
 function buildMenu() {
   let html = ''; let section = '';
-  const sectionMap = { Main: 'اہم', Inventory: 'انوینٹری', Parties: 'فریقین', Accounts: 'حسابات', Administration: 'انتظامیہ' };
-  const lang = getSettings().language || 'en';
-
-  for (const [name, [, titleKey, perm, icon, sec]] of Object.entries(ROUTES)) {
-    if (!sec || (perm && !Auth.can(perm))) continue;
-    const translatedSection = t(sec.toLowerCase()) || sectionMap[sec] || sec;
-    if (sec !== section) { section = sec; html += `<div class="nav-section">${esc(translatedSection)}</div>`; }
-    // Use proper case for titles - capitalize first letter of each word
-    const titleForDisplay = titleKey;
-    html += `<a class="nav-link" href="#/${name}" data-route="${name}"><i class="bi bi-${icon}"></i><span class="nav-text">${esc(titleForDisplay)}</span></a>`;
+  for (const [name, [, title, perm, icon, sec]] of Object.entries(ROUTES)) {
+    if (!sec || !allowed(perm)) continue;
+    if (sec !== section) { section = sec; html += `<div class="nav-section">${esc(sec)}</div>`; }
+    html += `<a class="nav-link" href="#/${name}" data-route="${name}"><i class="bi bi-${icon}"></i><span class="nav-text">${esc(title)}</span></a>`;
   }
-  $('.nav-menu').html(html);
   $('#sidebar .nav-menu').html(html);
-  const u = Auth.user();
-  $('#user-name').text(u.name);
-  $('#user-role').text(Auth.ROLES[u.role] || u.role);
-  $('#brand-name').text(getSettings().business.name || CONFIG.APP_NAME);
-  $('#lang-label').text(lang === 'en' ? 'اردو' : 'EN').attr('dir', lang === 'ur' ? 'rtl' : 'ltr');
-  $('#html-root').attr('dir', lang === 'ur' ? 'rtl' : 'ltr');
-  $('html').attr('lang', lang === 'ur' ? 'ur' : 'en');
-  $('#bottom-nav [data-route="pos"]').toggleClass('d-none', !Auth.can('sale.create'));
+  const lang = getSettings().language || 'en';
+  $('#lang-label').text(lang === 'en' ? 'اردو' : 'EN');
+  $('#bottom-nav [data-route="daily"]').toggleClass('d-none', !canOpen('daily'));
+  $('#bottom-nav [data-route="flocks"]').toggleClass('d-none', !canOpen('flocks'));
+  renderFarmChip(); renderBadge();
 }
 
-async function route() {
+function renderFarmChip() {
+  const farms = S.farms(); const a = S.activeFarmId();
+  $('#farm-chip').toggleClass('d-none', farms.length < 2);
+  if (farms.length >= 2) $('#farm-chip span').text(a === 'all' ? 'All farms' : S.get('farms', a)?.name || '');
+}
+function renderBadge() {
+  $('#bottom-nav .nav-badge').remove();
   if (!Auth.user()) return;
-  if (checkExpiry()) return;
+  const n = Calc.attention().filter((x) => x.level !== 'info').length;
+  if (n) $('#bottom-nav [data-route="home"]').append(`<span class="nav-badge">${n > 9 ? '9+' : n}</span>`);
+}
+
+export function parseHash() {
+  const raw = location.hash.replace(/^#\/?/, '');
+  const [path, qs = ''] = raw.split('?');
+  const parts = (path || 'home').split('/').filter(Boolean).map(decodeURIComponent);
+  return { parts, query: Object.fromEntries(new URLSearchParams(qs)) };
+}
+
+async function route(opts = {}) {
+  if (!Auth.user()) return;
   const token = ++routeToken;
-  const bar = document.getElementById('route-bar');
-  if (bar) { bar.classList.remove('run'); void bar.offsetWidth; bar.classList.add('run'); }
-  const parts = (location.hash.replace(/^#\/?/, '').split('?')[0] || 'dashboard').split('/').map(decodeURIComponent);
-  const name = ROUTES[parts[0]] ? parts[0] : 'dashboard';
+  if (!opts.keepScroll) { const bar = document.getElementById('route-bar'); if (bar) { bar.classList.remove('run'); void bar.offsetWidth; bar.classList.add('run'); } }
+  const { parts, query } = parseHash();
+  const name = ROUTES[parts[0]] ? parts[0] : 'home';
   const [loader, title, perm] = ROUTES[name];
+  const scrollY = window.scrollY;
   try { currentModule?.destroy?.(); } catch (e) { console.warn(e); }
   currentModule = null;
-  bootstrap.Offcanvas.getInstance('#menu-offcanvas')?.hide();
   $('.nav-menu .nav-link, #bottom-nav a').removeClass('active');
   $(`.nav-menu [data-route="${name}"], #bottom-nav [data-route="${name}"]`).addClass('active');
-  $('body').toggleClass('focus-mode', FOCUS_ROUTES.has(name));
-  $('#topbar-title').text(title);
+  if (['health', 'stock'].includes(name)) $('#bottom-nav [data-route="more"]').addClass('active');
   const $c = $('#content').off();
-  if (perm && !Auth.can(perm)) { $c.html(UI.emptyState('You do not have permission to open this page.', 'shield-lock')); return; }
-  $c.html(UI.spinner());
+  $('#topbar-title').text(title);
+  if (!allowed(perm)) { $c.html(UI.emptyState('You do not have permission to open this page.', 'shield-lock')); return; }
+  if (!opts.keepScroll) $c.html(UI.spinner());
   try {
     const mod = (await loader()).default;
     if (token !== routeToken) return;
     currentModule = mod;
-    window.scrollTo(0, 0);
-    await mod.render($c[0], { route: name, params: parts.slice(1), setTitle: (t) => $('#topbar-title').text(t) });
+    currentCtx = { route: name, params: parts.slice(1), query, setTitle: (t) => $('#topbar-title').text(t) };
+    await mod.render($c[0], currentCtx);
+    window.scrollTo(0, opts.keepScroll ? scrollY : 0);
+    renderBadge();
   } catch (e) {
     console.error(e);
     if (token === routeToken) $c.html(UI.errorState(e));
   }
 }
 
-// ---------- Auth gate ----------
-async function startApp() {
-  console.log('Starting app...');
-  console.log('Loading catalog...');
-  await Catalog.load();
-  console.log('Building menu...');
-  buildMenu();
-  console.log('Showing app view...');
-  showView('app');
-  renderConn(navigator.onLine ? 'online' : 'offline');
-  clearInterval(expiryTimer);
-  expiryTimer = setInterval(checkExpiry, 60000);
-  if (navigator.storage?.persist) navigator.storage.persisted().then((p) => { if (!p) navigator.storage.persist().catch(() => {}); });
-  console.log('Routing...');
-  route();
-  console.log('App started successfully');
+// Re-draw list pages when data changes (pages with `live: false` keep what the user is typing).
+let refreshTimer = null;
+document.addEventListener('data:changed', () => {
+  if (!Auth.user()) return;
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    renderFarmChip(); renderBadge();
+    if (currentModule && currentModule.live !== false) route({ keepScroll: true });
+  }, 60);
+});
+
+// ---------- quick add ----------
+export async function openQuickAdd() {
+  const tile = (icon, label, color, action) => `<button type="button" class="qa" data-q="${action}"><span class="ico ${color}"><i class="bi bi-${icon}"></i></span>${esc(label)}</button>`;
+  const flocks = Calc.activeFlocks();
+  const items = [
+    Auth.can('daily.edit') && flocks.length && tile('journal-check', "Today's log", '', 'daily'),
+    Auth.can('sale.add') && tile('cash-coin', 'Sell', 'g', 'sale'),
+    Auth.can('purchase.add') && tile('cart-plus', 'Buy', 'b', 'purchase'),
+    Auth.can('expense.add') && tile('receipt', 'Expense', 'r', 'expense'),
+    Auth.can('cash.add') && tile('box-arrow-in-down', 'Cash received', 'g', 'receive'),
+    Auth.can('cash.add') && tile('box-arrow-up', 'Cash paid', 'r', 'pay'),
+    Auth.can('flock.edit') && tile('egg-fried', 'Start flock', 'y', 'flock'),
+    Auth.can('health.edit') && tile('shield-check', 'Vaccine done', 't', 'health'),
+    Auth.can('rates.edit') && tile('graph-up-arrow', "Today's rates", 'p', 'rates'),
+  ].filter(Boolean);
+  const m = UI.modal({ title: 'What do you want to add?', fullscreenMobile: false, cls: 'sheet', body: `<div class="qa-grid" style="grid-template-columns:repeat(3,1fr);margin:0">${items.join('')}</div>` });
+  m.$el.on('click', '[data-q]', async function () {
+    const q = this.dataset.q; m.close(); await m.closed;
+    try {
+      if (q === 'daily') location.hash = '#/daily';
+      else if (q === 'health') location.hash = '#/health';
+      else if (q === 'flock') (await import('./modules/flocks.js')).startFlock();
+      else if (q === 'rates') (await import('./modules/rates.js')).rateForm();
+      else {
+        const M = await import('./modules/money.js');
+        if (q === 'sale') M.saleForm(); else if (q === 'purchase') M.purchasePicker(); else if (q === 'expense') M.expenseForm(); else M.cashForm(q);
+      }
+    } catch (e) { UI.toastError(e); }
+  });
 }
 
-async function doLogout(forced = false, reason = '') {
-  if (!forced && !await UI.confirmDialog('Log out of this device? Your POS data stays on this device, but signing in again requires an internet connection.', { okLabel: 'Log out', okClass: 'btn-danger' })) return;
-  clearInterval(expiryTimer);
+// ---------- account / farm / language ----------
+async function openAccountMenu() {
+  const u = Auth.user();
+  const items = [
+    { icon: 'gear', label: 'Settings', onClick: () => { location.hash = '#/settings'; } },
+    Auth.can('backup') && { icon: 'cloud-arrow-down', label: 'Backup & restore', onClick: () => { location.hash = '#/backup'; } },
+    canInstall() && { icon: 'download', label: 'Install app on this phone', onClick: promptInstall },
+    { icon: 'arrow-left-right', label: 'Switch user / lock', sub: 'Needs a PIN to come back', onClick: () => doLogout() },
+  ];
+  await UI.actionSheet(`${u.name} · ${Auth.ROLES[u.role]}`, items);
+}
+async function openFarmMenu() {
+  const items = [{ icon: 'house-door', label: 'All farms', onClick: () => S.setActiveFarm('all') },
+    ...S.farms().map((f) => ({ icon: 'geo-alt', label: f.name, onClick: () => S.setActiveFarm(f.id) }))];
+  await UI.actionSheet('Choose farm', items);
+}
+function doLogout() {
   try { currentModule?.destroy?.(); } catch { /* ignore */ }
   currentModule = null;
   Auth.logout();
   $('#content').empty();
-  showLogin(reason);
+  showAuth();
 }
-
-// Sessions are valid until expiresAt (set by the server); after that an online sign-in is required.
-let expiryTimer = null;
-function checkExpiry() {
-  if (!Auth.sessionExpired()) return false;
-  UI.toast('Your session has expired. Please sign in again.', 'warning', 6000);
-  doLogout(true, 'Your session has expired. Connect to the internet and sign in again.');
-  return true;
-}
-
-// Debug logging
-initLang();
-console.log('AgriSale POS v' + CONFIG.APP_VERSION + ' initializing...');
-
-function showLogin(reason = '') {
-  buildLoginScene(document.getElementById('login-scene'));
-  showView('login');
-  renderConn(navigator.onLine ? 'online' : 'offline');
-  updateLoginUI();
-  $('#app-version').text(`v${CONFIG.APP_VERSION}`);
-  const notices = [];
-  if (reason) notices.push(esc(reason));
-  $('#login-notice').toggleClass('d-none', !notices.length).html(notices.join('<br>'));
-  setTimeout(() => $('#login-username').trigger('focus'), 50);
-}
-
-function updateLoginUI() {
-  const lang = getSettings().language || 'en';
-  $('#login-welcome').text(t('welcomeBack'));
-  $('#login-subtitle').text(t('signInToOpen'));
-  $('#login-username-label').text(t('username'));
-  $('#login-password-label').text(t('password'));
-  $('#login-btn').text(t('signIn'));
-  $('#lang-text').text(lang === 'ur' ? 'English' : 'اردو');
-  const offlineText = lang === 'ur' ? t('offline') : t('offline');
-  $('#login-conn').html(navigator.onLine ? `<i class="bi bi-wifi text-success"></i> ${t('online')}` : `<i class="bi bi-wifi-off text-danger"></i> ${offlineText}`);
-  $('#html-root').attr('dir', lang === 'ur' ? 'rtl' : 'ltr');
-  $('html').attr('lang', lang === 'ur' ? 'ur' : 'en');
-}
-
-$('#login-form').on('submit', async (e) => {
-  e.preventDefault();
-  const $btn = $('#login-btn').prop('disabled', true).html(`<span class="spinner-border spinner-border-sm me-2"></span>${t('signingIn')}`);
-  $('#login-error').addClass('d-none');
-  try {
-    await Auth.login($('#login-username').val(), $('#login-password').val());
-    $('#login-password').val('');
-    await startApp();
-  } catch (err) {
-    $('#login-error').text(err.message || String(err)).removeClass('d-none');
-    $('.login-card').removeClass('shake'); void $('.login-card')[0].offsetWidth; $('.login-card').addClass('shake');
-  } finally { $btn.prop('disabled', false).text(t('signIn')); }
-});
-
-$('#login-lang-toggle').on('click', function () {
+export function toggleLanguage() {
   saveSettings({ language: (getSettings().language || 'en') === 'en' ? 'ur' : 'en' });
   location.reload();
-});
-$('#toggle-pw').on('click', () => {
-  const $i = $('#login-password'); const show = $i.attr('type') === 'password';
-  $i.attr('type', show ? 'text' : 'password');
-  $('#toggle-pw i').attr('class', show ? 'bi bi-eye-slash' : 'bi bi-eye');
-});
-$('#logout-btn').on('click', () => doLogout(false));
-$('#lang-toggle').on('click', function () {
-  const newLang = (getSettings().language || 'en') === 'en' ? 'ur' : 'en';
-  saveSettings({ language: newLang });
-  location.reload();
-});
-$('#install-btn').on('click', promptInstall);
+}
 
-// Update checker
-$(document).on('click', '#check-updates-btn', async function() {
-  const $btn = $(this);
-  const originalHTML = $btn.html();
-  $btn.html(`<span class="spinner-border spinner-border-sm me-1"></span>${t('checkingForUpdates')}`).prop('disabled', true);
+// ---------- start-up ----------
+async function startApp() {
+  buildMenu();
+  showView('app');
+  renderConn();
+  if (navigator.storage?.persist) navigator.storage.persisted().then((p) => { if (!p) navigator.storage.persist().catch(() => {}); });
+  if (!location.hash || location.hash === '#') location.hash = '#/home';
+  route();
+}
 
-  const update = await checkForUpdates();
-  if (update) {
-    UI.toast(`${t('updateAvailable')}: v${update.newVersion} — <a href="${update.downloadUrl}" target="_blank">${t('download')}</a>`, 'success', 10000);
-  } else {
-    UI.toast(t('upToDate'), 'info', 3000);
-  }
+async function showAuth() {
+  showView('auth');
+  const W = await import('./modules/welcome.js');
+  await W.default.render(document.getElementById('view-auth'), { onDone: startApp });
+}
 
-  $btn.html(originalHTML).prop('disabled', false);
-});
-
-window.addEventListener('hashchange', route);
-document.addEventListener('settings:changed', () => { applyTheme(); if (Auth.user()) $('#brand-name').text(getSettings().business.name || CONFIG.APP_NAME); });
-document.addEventListener('auth:changed', () => { if (Auth.user()) buildMenu(); });
+$(document).on('click', '[data-action="quick-add"]', (e) => { e.preventDefault(); openQuickAdd(); });
+$('#lang-toggle').on('click', toggleLanguage);
+$('#account-btn').on('click', openAccountMenu);
+$('#farm-chip').on('click', openFarmMenu);
+window.addEventListener('hashchange', () => route());
+document.addEventListener('settings:changed', () => { applyTheme(); if (Auth.user()) buildMenu(); });
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
 
-// ---------- Boot ----------
 (async function boot() {
   try {
     applyTheme();
+    initLang();
+    UI.installGlobals();
     registerSW();
-    if (!window.jQuery || !window.bootstrap) return fatal('Required libraries failed to load. Connect to the internet once so the app can be cached for offline use.');
-    try { await openDB(); } catch (e) { return fatal('Could not open the local database: ' + (e.message || e)); }
-    const { user, reason } = Auth.restoreSession();
-    if (user) {
-      try { await startApp(); } catch (e) { console.error(e); fatal(e.message || String(e)); }
-    } else showLogin(reason);
+    if (!window.jQuery || !window.bootstrap) return fatal('Required libraries failed to load. Connect to the internet once so the app can be saved for offline use.');
+    try { await openDB(); await S.load(); } catch (e) { return fatal('Could not open the local database: ' + (e.message || e)); }
+    if (Auth.restoreSession() && S.farms().length) await startApp(); else showAuth();
   } catch (e) {
     console.error('Boot error:', e);
     fatal('Failed to start app: ' + (e.message || e));
   }
 })();
+
+export { CONFIG };

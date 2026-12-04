@@ -1,113 +1,137 @@
-// Authentication against the eposwala login API (POST {AUTH_API_BASE}/login).
-// One account is bound server-side to one device (deviceId). After a successful online login the
-// session { token, expiresAt, username } is kept in LocalStorage and the POS works offline until
-// expiresAt. Passwords are never stored.
-import { CONFIG } from '../config.js';
-import { AppError } from '../core/utils.js';
+// Local, offline sign-in: people who use this device (owner, partner, munshi, doctor, worker) each have a role
+// and an optional PIN. There is no server, so this protects the app from casual use on a shared phone;
+// it is not a security boundary against someone who can open the browser's developer tools.
+import { uuid, AppError, nowISO } from '../core/utils.js';
 
-const SESSION_KEY = 'minipos.session';
-const DEVICE_KEY = 'minipos.deviceId';
+const USERS_KEY = 'pm.users';
+const SESSION_KEY = 'pm.session';
 
-// Exact error codes returned by the API → user-facing messages.
-const ERRORS = {
-  missing_fields: 'Enter your username and password.',
-  invalid_credentials: 'Wrong username or password.',
-  device_mismatch: `This account is already active on another phone. Call ${CONFIG.SUPPORT_PHONE} for help.`,
-  account_disabled: `This account has been disabled. Call ${CONFIG.SUPPORT_PHONE} for help.`,
+export const ROLES = {
+  owner: 'Owner',
+  partner: 'Partner',
+  munshi: 'Munshi / Supervisor',
+  doctor: 'Poultry doctor',
+  worker: 'Worker',
 };
-const GENERIC = 'Login failed. Try again.';
+export const ROLE_INFO = {
+  owner: 'Everything, including settings, users and backups.',
+  partner: 'Sees all money, flocks and reports. Cannot delete records or change settings.',
+  munshi: 'Daily logs, flocks, health, stock, and adding expenses and purchases. Does not see profit.',
+  doctor: 'Health and vaccines, and can see daily logs and flocks.',
+  worker: 'Only fills in the daily log.',
+};
 
-export const ROLES = { admin: 'Owner', manager: 'Manager', cashier: 'Cashier' };
-
-const CASHIER = ['sale.create', 'party.edit', 'voucher.create', 'reports.view'];
-const MANAGER = [...CASHIER, 'sale.edit', 'sale.void', 'sale.return', 'purchase.manage', 'product.edit', 'product.delete',
-  'party.delete', 'voucher.void', 'account.manage', 'stock.adjust', 'reports.profit', 'settings.manage', 'backup.export'];
-const PERMISSIONS = { cashier: CASHIER, manager: MANAGER, admin: ['*'] };
+const MUNSHI = ['daily.edit', 'flock.view', 'health.edit', 'stock.view', 'expense.add', 'purchase.add', 'attendance.edit', 'rates.edit', 'party.view'];
+const PERMISSIONS = {
+  owner: ['*'],
+  partner: ['daily.edit', 'flock.view', 'flock.edit', 'health.edit', 'stock.view', 'expense.add', 'purchase.add', 'sale.add', 'cash.add', 'attendance.edit',
+    'rates.edit', 'party.view', 'party.edit', 'money.view', 'money.edit', 'report.view', 'team.view', 'assets.edit', 'partner.view', 'team.edit'],
+  munshi: MUNSHI,
+  doctor: ['daily.view', 'flock.view', 'health.edit', 'stock.view'],
+  worker: ['daily.edit', 'flock.view'],
+};
 
 let current = null;
 
-// Stable per-browser device id (sent with every login; the server binds the account to it).
-export function deviceId() {
-  let id = localStorage.getItem(DEVICE_KEY);
-  if (!id) {
-    id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
-    localStorage.setItem(DEVICE_KEY, id);
+const readUsers = () => { try { return JSON.parse(localStorage.getItem(USERS_KEY) || '[]'); } catch { return []; } };
+const writeUsers = (u) => localStorage.setItem(USERS_KEY, JSON.stringify(u));
+
+async function hashPin(pin, salt) {
+  const text = `${salt}:${pin}`;
+  if (crypto?.subtle) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
-  return id;
+  let h = 5381; for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+  return String(h);
 }
 
-function readSession() {
-  try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch { return null; }
-}
-
-// The API identifies a shop account by username; that account owns all POS functions on its device.
-// If the server ever includes a known `role`, it is honoured.
-function toUser(s) {
-  return { id: s.username, name: s.username, username: s.username, role: PERMISSIONS[s.role] ? s.role : 'admin' };
-}
-
-const isValid = (s) => !!(s && typeof s.token === 'string' && s.token && typeof s.username === 'string' && Number(s.expiresAt) > Date.now());
-
-// Returns { user } or { user:null, reason }
-export function restoreSession() {
-  const s = readSession();
-  if (!s) return { user: null };
-  if (!isValid(s)) {
-    localStorage.removeItem(SESSION_KEY);
-    current = null;
-    return { user: null, reason: 'Your session has expired. Connect to the internet and sign in again.' };
-  }
-  current = toUser(s);
-  return { user: current };
-}
-
+export const users = () => readUsers().map(({ id, name, role, hasPin, createdAt }) => ({ id, name, role, hasPin, createdAt }));
+export const hasUsers = () => readUsers().length > 0;
 export const user = () => current;
-export const expiresAt = () => Number(readSession()?.expiresAt) || 0;
-export const sessionExpired = () => !!current && !isValid(readSession());
+
+export async function createUser({ name, role = 'owner', pin = '' }) {
+  name = String(name || '').trim();
+  if (!name) throw new AppError('Please enter a name.');
+  if (!ROLES[role]) throw new AppError('Unknown role.');
+  if (pin && !/^\d{4,6}$/.test(pin)) throw new AppError('PIN must be 4 to 6 digits.');
+  if (!pin && role !== 'owner') throw new AppError('Give this person a PIN (4 to 6 digits).');
+  const list = readUsers();
+  if (list.some((u) => u.name.toLowerCase() === name.toLowerCase())) throw new AppError('Someone with this name already exists.');
+  const u = { id: uuid(), name, role, hasPin: !!pin, createdAt: nowISO() };
+  if (pin) { u.salt = uuid(); u.pinHash = await hashPin(pin, u.salt); }
+  list.push(u); writeUsers(list);
+  return u;
+}
+
+export async function changePin(id, pin) {
+  if (pin && !/^\d{4,6}$/.test(pin)) throw new AppError('PIN must be 4 to 6 digits.');
+  const list = readUsers(); const u = list.find((x) => x.id === id);
+  if (!u) throw new AppError('User not found.');
+  if (!pin && u.role !== 'owner') throw new AppError('Only the owner can work without a PIN.');
+  u.hasPin = !!pin;
+  if (pin) { u.salt = uuid(); u.pinHash = await hashPin(pin, u.salt); } else { delete u.salt; delete u.pinHash; }
+  writeUsers(list);
+}
+
+export function setRole(id, role) {
+  if (!ROLES[role]) throw new AppError('Unknown role.');
+  const list = readUsers(); const u = list.find((x) => x.id === id);
+  if (!u) throw new AppError('User not found.');
+  if (u.role === 'owner' && role !== 'owner' && list.filter((x) => x.role === 'owner').length < 2) throw new AppError('There must be at least one owner.');
+  if (!u.hasPin && role !== 'owner') throw new AppError('Give this person a PIN first.');
+  u.role = role; writeUsers(list);
+  if (current?.id === id) current = { ...current, role };
+}
+
+export function removeUser(id) {
+  const list = readUsers(); const u = list.find((x) => x.id === id);
+  if (!u) return;
+  if (u.role === 'owner' && list.filter((x) => x.role === 'owner').length < 2) throw new AppError('There must be at least one owner.');
+  writeUsers(list.filter((x) => x.id !== id));
+  if (current?.id === id) logout();
+}
+
+export async function login(id, pin = '') {
+  const u = readUsers().find((x) => x.id === id);
+  if (!u) throw new AppError('User not found.');
+  if (u.hasPin && (await hashPin(String(pin), u.salt)) !== u.pinHash) throw new AppError('Wrong PIN. Try again.');
+  current = { id: u.id, name: u.name, role: u.role };
+  // PIN users sign in again whenever the app is reopened; users without a PIN stay signed in on this device.
+  (u.hasPin ? sessionStorage : localStorage).setItem(SESSION_KEY, u.id);
+  if (u.hasPin) localStorage.removeItem(SESSION_KEY);
+  return current;
+}
+
+export function restoreSession() {
+  const id = sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY);
+  const u = id && readUsers().find((x) => x.id === id);
+  if (!u) { current = null; return null; }
+  current = { id: u.id, name: u.name, role: u.role };
+  return current;
+}
+
+export function logout() {
+  sessionStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(SESSION_KEY);
+  current = null;
+}
 
 export function can(perm) {
   if (!current) return false;
   const p = PERMISSIONS[current.role] || [];
   return p.includes('*') || p.includes(perm);
 }
+export const canAny = (...perms) => perms.some(can);
+// Money figures (profit, balances) are hidden from roles without money.view.
+export const seesMoney = () => can('money.view');
 export function require(perm) {
   if (!can(perm)) throw new AppError('You do not have permission for this action.', 'FORBIDDEN');
 }
 
-export async function login(username, password) {
-  username = String(username ?? '').trim();
-  password = String(password ?? '');
-  if (!username || !password) throw new AppError(ERRORS.missing_fields);
-  if (!navigator.onLine) throw new AppError('Internet connection is required to sign in.');
-
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20000);
-  let res;
-  try {
-    res = await fetch(`${CONFIG.AUTH_API_BASE}/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, deviceId: deviceId() }),
-      credentials: 'omit', cache: 'no-store', signal: ctrl.signal,
-    });
-  } catch {
-    throw new AppError('Could not reach the login server. Check your internet connection and try again.');
-  } finally { clearTimeout(timer); }
-
-  let data = null;
-  try { data = await res.json(); } catch { /* non-JSON response */ }
-  if (!res.ok) throw new AppError(ERRORS[data?.error] || GENERIC);
-
-  const session = { token: data?.token, expiresAt: Number(data?.expiresAt), username: data?.username };
-  if (data?.role) session.role = data.role;
-  if (!isValid(session)) throw new AppError(GENERIC);
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-  current = toUser(session);
-  return current;
-}
-
-// Logout only clears the local session (the API has no logout endpoint). The device binding stays on the server.
-export function logout() {
-  localStorage.removeItem(SESSION_KEY);
-  current = null;
+// Backups carry the people list (with salted PIN hashes) so a restore on a new phone keeps the team.
+export const exportUsers = () => readUsers();
+export function importUsers(list) {
+  if (!Array.isArray(list) || !list.length) return;
+  writeUsers(list);
 }

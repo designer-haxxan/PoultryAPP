@@ -1,97 +1,70 @@
-// Backup & Restore UI.
+// Backup and restore. The data lives only on this phone, so a regular backup file is the safety net.
 import * as UI from '../core/ui.js';
-import { esc, fmtDateTime, downloadFile } from '../core/utils.js';
-import { pref } from '../core/settings.js';
+import { esc, today, fmtDate, fmtNum, downloadFile } from '../core/utils.js';
+import { CONFIG } from '../config.js';
+import { getSettings, replaceSettings, pref } from '../core/settings.js';
 import * as Auth from '../services/auth.js';
-import * as Backup from '../services/backup.js';
+import * as S from '../services/store.js';
 
 const $ = window.jQuery;
+const APP_TAG = 'poultry-munshi';
+
+export async function buildBackup() {
+  const data = await S.exportAll();
+  return { app: APP_TAG, backupVersion: CONFIG.BACKUP_VERSION, appVersion: CONFIG.APP_VERSION, exportedAt: new Date().toISOString(), data, settings: getSettings(), users: Auth.exportUsers() };
+}
 
 export async function downloadBackup() {
-  const b = await UI.withLoading(() => Backup.createBackup(), 'Preparing backup…');
-  const stamp = b.createdAt.replace(/[:.]/g, '-').slice(0, 19);
-  downloadFile(`saleapp-backup-${stamp}.json`, JSON.stringify(b), 'application/json');
-  pref.set('lastBackupAt', b.createdAt);
+  const b = await buildBackup();
+  downloadFile(`poultry-munshi-backup-${today()}.json`, JSON.stringify(b), 'application/json');
+  pref.set('lastBackup', today());
   return b;
 }
 
-const LABELS = {
-  products: 'Products', categories: 'Categories', customers: 'Customers', suppliers: 'Suppliers', accounts: 'Accounts', sales: 'Sales', saleItems: 'Sale items',
-  purchases: 'Purchases', purchaseItems: 'Purchase items', saleReturns: 'Sale returns', purchaseReturns: 'Purchase returns', vouchers: 'Payments / vouchers',
-  entries: 'Ledger entries', stockMoves: 'Stock movements', adjustments: 'Stock adjustments', holds: 'Held sales', auditLog: 'Activity log', meta: 'Counters / metadata',
-};
+function validate(b) {
+  if (!b || b.app !== APP_TAG || typeof b.data !== 'object') throw new Error('This is not a Poultry Munshi backup file.');
+  if (b.backupVersion > CONFIG.BACKUP_VERSION) throw new Error('This backup comes from a newer version of the app. Update the app first.');
+}
+
+async function restoreFrom(file) {
+  const text = await file.text(); let b;
+  try { b = JSON.parse(text); } catch { throw new Error('The file could not be read. Choose a backup file you saved from this app.'); }
+  validate(b);
+  const counts = `${fmtNum((b.data.flocks || []).length)} flocks, ${fmtNum((b.data.txns || []).length)} money entries, ${fmtNum((b.data.logs || []).length)} daily logs`;
+  const when = b.exportedAt ? fmtDate(b.exportedAt.slice(0, 10)) : 'unknown date';
+  if (!await UI.confirmDialog(`Restore the backup from ${when}? It has ${counts}. Everything now on this phone will be replaced. This cannot be undone.`, { title: 'Replace all data?', okLabel: 'Restore', okClass: 'btn-danger' })) return;
+  await UI.withLoading(async () => {
+    await S.replaceAll(b.data);
+    if (b.settings) replaceSettings(b.settings);
+    if (b.users?.length) Auth.importUsers(b.users);
+  }, 'Restoring…');
+  UI.toast('Backup restored. Opening the app again…');
+  setTimeout(() => { Auth.logout(); location.reload(); }, 900);
+}
 
 export default {
+  live: false,
   async render(el) {
-    const $el = $(el);
-    const canRestore = Auth.can('backup.restore');
-    const last = pref.get('lastBackupAt');
-    $el.html(UI.pageHeader('Backup & Restore') + `
-      <div class="row g-3">
-        <div class="col-lg-6"><div class="card h-100"><div class="card-body">
-          <h2 class="h6"><i class="bi bi-cloud-arrow-down me-2"></i>Export backup</h2>
-          <p class="small text-body-secondary">Downloads a complete JSON backup of all POS data on this device: products, customers, suppliers, accounts, sales, purchases, returns, payments, stock movements, ledger and settings. Passwords and login credentials are <b>never</b> included.</p>
-          <div class="small mb-3">Last backup on this device: <b>${last ? fmtDateTime(last) : 'never'}</b></div>
-          <button class="btn btn-primary btn-export"><i class="bi bi-download me-1"></i>Download backup</button>
-        </div></div></div>
-        <div class="col-lg-6"><div class="card h-100"><div class="card-body">
-          <h2 class="h6"><i class="bi bi-cloud-arrow-up me-2"></i>Restore backup</h2>
-          ${canRestore ? `<p class="small text-body-secondary">Select a backup file. It is validated before anything changes; you will see its date and record counts and must confirm.</p>
-            <input type="file" accept="application/json,.json" class="form-control file">
-            <div class="preview mt-3"></div>` : '<div class="alert alert-secondary small mb-0">Only administrators can restore backups.</div>'}
-        </div></div></div>
-      </div>`);
-    $el.on('click', '.btn-export', async () => {
-      try { const b = await downloadBackup(); UI.toast('Backup downloaded'); $el.find('.card-body b').first().text(fmtDateTime(b.createdAt)); } catch (e) { UI.toastError(e); }
-    });
-    let obj = null;
-    $el.on('change', '.file', async function () {
-      const f = this.files[0];
-      const $p = $el.find('.preview').html(UI.spinner('Validating…'));
-      obj = null;
-      if (!f) return $p.empty();
-      try {
-        if (f.size > 500 * 1024 * 1024) throw new Error('File is too large.');
-        let parsed;
-        try { parsed = JSON.parse(await f.text()); } catch { throw new Error('The file is not valid JSON (it may be corrupted).'); }
-        const v = Backup.validateBackup(parsed);
-        const sumOk = v.ok ? await Backup.verifyChecksum(parsed) : null;
-        if (sumOk === false) v.errors.push('Checksum mismatch: the backup data was modified or corrupted.');
-        const ok = v.ok && sumOk !== false;
-        $p.html(`<div class="alert ${ok ? 'alert-success' : 'alert-danger'} py-2 small">${ok ? '<i class="bi bi-check-circle me-1"></i>Backup is valid.' : '<i class="bi bi-x-octagon me-1"></i>This backup cannot be restored.'}
-            ${v.errors.map((e) => `<div>• ${esc(e)}</div>`).join('')}${v.warnings.map((w) => `<div class="text-warning-emphasis">• ${esc(w)}</div>`).join('')}</div>
-          ${v.counts ? `<div class="small mb-2">Created: <b>${esc(fmtDateTime(v.createdAt))}</b> · App ${esc(v.appVersion || '?')}${v.createdBy ? ` · by ${esc(v.createdBy.name)}` : ''}${sumOk ? ' · checksum verified' : ''}</div>
-          <div class="list-card mb-3 small">${Object.entries(v.counts).filter(([, n]) => n).map(([k, n]) => `<div class="list-row py-1"><div class="main">${esc(LABELS[k] || k)}</div><div class="end">${n}</div></div>`).join('')}</div>` : ''}
-          ${ok ? `<div class="form-check mb-2"><input class="form-check-input" type="checkbox" id="safety" checked><label class="form-check-label small" for="safety">Download a backup of the current data first (recommended)</label></div>
-          <div class="d-grid gap-2">
-            <button class="btn btn-outline-primary btn-merge"><i class="bi bi-intersect me-1"></i>Merge into local data</button>
-            <button class="btn btn-danger btn-replace"><i class="bi bi-arrow-repeat me-1"></i>Replace all local data</button>
-          </div>
-          <div class="form-text">Merge adds records that are missing and updates records that are newer in the backup. Replace erases all POS data on this device and loads the backup.</div>` : ''}`);
-        if (ok) obj = parsed;
-      } catch (e) { $p.html(UI.errorState(e)); }
-    });
-    const doRestore = async (mode) => {
-      if (!obj) return;
-      const msg = mode === 'replace'
-        ? '<p>This will <b>erase all POS data on this device</b> and replace it with the backup. This cannot be undone.</p><label class="form-label small">Type <b>REPLACE</b> to confirm</label><input class="form-control confirm-text">'
-        : '<p>Records from the backup will be merged into the local data. Existing newer records are kept.</p>';
-      let typed = '';
-      const m = UI.confirmDialog(msg, { html: true, okLabel: mode === 'replace' ? 'Replace data' : 'Merge', okClass: mode === 'replace' ? 'btn-danger' : 'btn-primary', title: mode === 'replace' ? 'Replace all data?' : 'Merge backup?' });
-      $(document).on('input.confirmtext', '.confirm-text', function () { typed = this.value; });
-      const ok = await m;
-      $(document).off('input.confirmtext');
+    const $el = $(el); const last = pref.get('lastBackup');
+    const age = last ? Math.floor((Date.now() - new Date(last).getTime()) / 864e5) : null;
+    const counts = [['farms', 'Farms'], ['flocks', 'Flocks'], ['logs', 'Daily logs'], ['txns', 'Money entries'], ['parties', 'Parties']].map(([k, label]) => [label, S.all(k).length]);
+    $el.html(`${UI.pageHeader('Backup and restore')}
+      <div class="attn ${age == null || age > 7 ? 'warn' : 'info'}"><i class="lead bi bi-${age == null || age > 7 ? 'exclamation-triangle' : 'shield-check'}"></i><span>${age == null ? 'You have never taken a backup. If this phone is lost or reset, your records are gone.' : age > 7 ? `Last backup was ${age} days ago. Take a new one.` : `Last backup ${age === 0 ? 'today' : age + ' day(s) ago'}. Good.`}</span></div>
+      <div class="p-card"><h2><i class="bi bi-cloud-arrow-down"></i>Save a backup</h2><p class="small text-muted-2">Saves one file with all your flocks, daily logs, money, parties, settings and team. Send it to yourself on WhatsApp or email, or keep it in Google Drive.</p>
+        <button class="btn btn-primary w-100 btn-save"><i class="bi bi-download"></i>Download backup file</button></div>
+      <div class="p-card"><h2><i class="bi bi-cloud-arrow-up"></i>Restore from a backup</h2><p class="small text-muted-2">Choose a backup file you saved earlier. This replaces everything on this phone. Use it to move to a new phone.</p>
+        <input type="file" accept=".json,application/json" class="d-none file-in"><button class="btn btn-outline-danger w-100 btn-restore"><i class="bi bi-upload"></i>Choose backup file</button></div>
+      <div class="p-card"><h2><i class="bi bi-database"></i>What is on this phone</h2>${counts.map(([k, n]) => `<div class="kv"><span>${esc(k)}</span><b>${fmtNum(n)}</b></div>`).join('')}</div>
+      <div class="p-card" style="border-color:var(--c-red)"><h2 style="color:var(--c-red)"><i class="bi bi-trash3"></i>Erase everything</h2><p class="small text-muted-2">Deletes all farm data and the team list from this phone. Save a backup first.</p><button class="btn btn-outline-danger w-100 btn-wipe">Erase all data…</button></div>`);
+    $el.on('click', '.btn-save', async () => { try { await UI.withLoading(downloadBackup, 'Preparing…'); UI.toast('Backup saved to your downloads'); } catch (e) { UI.toastError(e); } });
+    $el.on('click', '.btn-restore', () => $el.find('.file-in').trigger('click'));
+    $el.on('change', '.file-in', async function () { const f = this.files?.[0]; this.value = ''; if (!f) return; try { await restoreFrom(f); } catch (e) { UI.toastError(e); } });
+    $el.on('click', '.btn-wipe', async () => {
+      const ok = await UI.formModal({ title: 'Erase all data', submitLabel: 'Erase everything', submitClass: 'btn-danger',
+        body: '<p>This deletes <b>all</b> flocks, money, parties and the team list from this phone. It cannot be undone.</p><label class="form-label">Type ERASE to confirm</label><input name="word" class="form-control" autocomplete="off">',
+        onSubmit: async (v) => { if (String(v.word).trim().toUpperCase() !== 'ERASE') throw new Error('Type the word ERASE to confirm.'); return true; } });
       if (!ok) return;
-      if (mode === 'replace' && typed.trim().toUpperCase() !== 'REPLACE') { UI.toast('Restore cancelled: confirmation text did not match.', 'warning'); return; }
-      try {
-        if ($el.find('#safety').prop('checked')) await downloadBackup();
-        const r = await UI.withLoading(() => Backup.restore(obj, mode), 'Restoring data…');
-        UI.toast(mode === 'replace' ? 'Backup restored' : `Merged: ${r.added} added, ${r.updated} updated, ${r.skipped} unchanged`);
-        if (r.conflicts.length) await UI.confirmDialog(`<p>${r.conflicts.length} record(s) were skipped because of number conflicts:</p><div class="small">${r.conflicts.slice(0, 30).map(esc).join('<br>')}</div>`, { html: true, title: 'Merge conflicts', okLabel: 'OK' });
-        location.hash = '#/dashboard';
-      } catch (e) { UI.toastError(e); }
-    };
-    $el.on('click', '.btn-merge', () => doRestore('merge'));
-    $el.on('click', '.btn-replace', () => doRestore('replace'));
+      await S.replaceAll({}); localStorage.clear(); sessionStorage.clear(); location.reload();
+    });
   },
 };

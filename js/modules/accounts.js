@@ -1,123 +1,97 @@
-// Chart of accounts (cash, bank, income, expense, other) with ledgers derived from entries.
-import * as idb from '../db/idb.js';
+// Accounts: cash in hand, bank accounts and munshi cash, with transfers and a ledger for each.
 import * as UI from '../core/ui.js';
-import { esc, today, monthStart } from '../core/utils.js';
-import { balText, dateFilter, bindDateFilter, ledgerTable } from '../core/views.js';
+import { esc, today, clean, fmtDate, fmtNum, sum, toCSV, downloadFile } from '../core/utils.js';
+import { money, signed, moneyCls, ledgerTable, txnTitle, txnSub, periodChips, rangeFor, partyName } from '../core/views.js';
+import { printHTML } from '../core/share.js';
 import * as Auth from '../services/auth.js';
-import * as Posting from '../services/posting.js';
-import { printHTML } from '../printer/printer.js';
-import { getSettings } from '../core/settings.js';
+import * as S from '../services/store.js';
+import * as Calc from '../services/calc.js';
+import { openTxn } from './money.js';
 
 const $ = window.jQuery;
+const TYPES = { cash: ['Cash in hand', 'cash-stack', 'g'], bank: ['Bank account', 'bank', 'b'], munshi: ['Munshi cash', 'person-badge', 'y'] };
 
-export async function editAccount(acc = null) {
-  const a = acc || { type: 'bank' };
+export async function accountForm(a = null) {
+  Auth.require('money.edit');
   return UI.formModal({
-    title: acc ? `Edit account` : 'New account',
-    size: 'lg',
-    body: `<div class="row g-2">
-      <div class="col-12"><label class="form-label">Type</label><select name="type" class="form-select" ${a.system ? 'disabled' : ''}>${UI.options(Object.entries(Posting.ACCOUNT_TYPES).filter(([k]) => a.system || k !== 'equity').map(([id, name]) => ({ id, name })), a.type)}</select></div>
-      <div class="col-12 bank-name"><label class="form-label">Bank Name *</label><input name="bankName" class="form-control" value="${esc(a.bankName || '')}" required></div>
-      <div class="col-12 account-title"><label class="form-label">Account Title *</label><input name="accountTitle" class="form-control" value="${esc(a.accountTitle || '')}" required></div>
-      <div class="col-12 account-number"><label class="form-label">Account Number</label><input name="accountNumber" class="form-control" value="${esc(a.accountNumber || '')}"></div>
-      <div class="col-12 branch"><label class="form-label">Branch (Optional)</label><input name="branch" class="form-control" value="${esc(a.branch || '')}"></div>
-      <div class="col-12 other-name"><label class="form-label">Name *</label><input name="name" class="form-control" value="${esc(a.name)}" ${a.system ? 'readonly' : ''} required></div>
-      <div class="col-6 ob"><label class="form-label">Opening balance</label><input name="openingBalance" class="form-control" inputmode="decimal" value="${a.openingBalance || ''}" placeholder="0"></div>
-      <div class="col-6 ob"><label class="form-label">As of date</label><input type="date" name="openingDate" class="form-control" value="${esc(a.openingDate || today())}"></div>
-      <div class="col-12"><label class="form-label">Note</label><input name="note" class="form-control" value="${esc(a.note)}"></div>
-      ${acc && !a.system ? `<div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="active" id="ac-active" ${a.active ? 'checked' : ''}><label class="form-check-label" for="ac-active">Active</label></div></div>` : ''}
-    </div>`,
-    onShown: ($m) => {
-      const sync = () => {
-        const t = $m.find('[name=type]').val();
-        const isBankType = t === 'bank';
-        $m.find('.bank-name, .account-title, .account-number, .branch').toggleClass('d-none', !isBankType);
-        $m.find('.other-name').toggleClass('d-none', isBankType);
-        $m.find('.ob').toggleClass('d-none', ['income', 'expense'].includes(t) || a.id === 'equity');
-      };
-      $m.on('change', '[name=type]', sync);
-      sync();
-      const first = $m.find('[name=bankName]:not(.d-none), [name=name]:not(.d-none)').first();
-      if (first.length) first.trigger('focus');
-    },
-    onSubmit: (v) => {
-      if (v.type === 'bank') {
-        v.name = `${v.bankName} - ${v.accountTitle}${v.branch ? ' (' + v.branch + ')' : ''}`;
-      }
-      return Posting.saveAccount({ ...v, id: acc?.id, type: v.type || a.type, active: acc ? v.active !== false : true });
+    title: a ? 'Edit account' : 'New account', submitLabel: 'Save account',
+    body: `<div class="row g-3">${UI.field('Type', UI.seg('type', Object.entries(TYPES).map(([k, v]) => ({ value: k, label: v[0] })), a?.type || 'bank'))}
+      ${UI.field('Name', UI.input('name', a?.name, { ph: 'e.g. HBL account, Munshi Ali', attrs: 'maxlength="50"' }))}
+      <div class="col-12 bank-only">${UI.field('Account no. / branch (optional)', UI.input('details', a?.details), { cls: 'col-12' })}</div>
+      ${UI.field('Money in it at the start', UI.numInput('opening', a?.openingBalance), { cls: 'col-6', hint: 'Use a minus for an overdraft.' })}${UI.field('As on', UI.input('openingDate', a?.openingDate || today(), { type: 'date' }), { cls: 'col-6' })}
+      ${a ? `<div class="col-12"><label class="form-check d-flex gap-2"><input type="checkbox" class="form-check-input" name="active" value="1" ${a.active !== false ? 'checked' : ''}>Active</label></div>` : ''}</div>`,
+    onShown($el) { const sync = () => $el.find('.bank-only').toggleClass('d-none', $el.find('[name=type]:checked').val() !== 'bank'); $el.on('change', '[name=type]', sync); sync(); },
+    onSubmit: async (v) => {
+      const name = clean(v.name, 50); if (!name) throw new Error('Enter the account name.');
+      if (S.all('accounts').some((x) => x.id !== a?.id && x.name.toLowerCase() === name.toLowerCase())) throw new Error('An account with this name already exists.');
+      return S.save('accounts', { ...(a || {}), name, type: v.type, details: clean(v.details, 80), openingBalance: Math.round(UI.val(v.opening)), openingDate: v.openingDate || today(), active: a ? !!v.active : true });
     },
   });
 }
 
-async function renderList(el) {
-  const $el = $(el);
-  $el.html(UI.pageHeader('Accounts', `<a class="btn btn-light btn-sm" href="#/vouchers"><i class="bi bi-cash-coin"></i> Cash book</a><button class="btn btn-primary btn-sm btn-add"><i class="bi bi-plus-lg"></i> Add</button>`) + '<div class="groups"></div>');
-  const load = async () => {
-    const [accs, bal, customers, suppliers] = await Promise.all([idb.getAll('accounts'), Posting.allBalances(), idb.getAll('customers'), idb.getAll('suppliers')]);
-    const custMap = new Map(customers.filter((c) => c.active).map((c) => [c.id, c]));
-    const suppMap = new Map(suppliers.filter((s) => s.active).map((s) => [s.id, s]));
-    let rec = 0; let pay = 0;
-    for (const [id, b] of bal) {
-      if (id.startsWith('C:') && custMap.has(id.slice(2))) rec += b.balance;
-      else if (id.startsWith('S:') && suppMap.has(id.slice(2))) pay -= b.balance;
-    }
-    const groups = Object.entries(Posting.ACCOUNT_TYPES).map(([type, label]) => {
-      const list = accs.filter((a) => a.type === type).sort((a, b) => a.name.localeCompare(b.name));
-      if (!list.length) return '';
-      const dn = Posting.isDebitNormal(type);
-      return `<h2 class="h6 mt-3">${esc(label)}</h2><div class="list-card">${list.map((a) => `<a class="list-row" href="#/accounts/${encodeURIComponent(a.id)}">
-        <div class="main"><div class="title">${esc(a.name)} ${a.system ? '<span class="badge text-bg-light border">System</span>' : ''} ${a.active ? '' : '<span class="badge text-bg-secondary">Inactive</span>'}</div>${a.note ? `<div class="sub">${esc(a.note)}</div>` : ''}</div>
-        <div class="end fw-semibold money">${balText(bal.get(a.id)?.balance || 0, dn)}</div></a>`).join('')}</div>`;
-    }).join('');
-    $el.find('.groups').html(`<div class="list-card">
-        <a class="list-row" href="#/reports/receivables"><div class="main"><div class="title">Customer receivables</div><div class="sub">All customer accounts</div></div><div class="end fw-semibold money">${balText(rec, true)}</div></a>
-        <a class="list-row" href="#/reports/payables"><div class="main"><div class="title">Supplier payables</div><div class="sub">All supplier accounts</div></div><div class="end fw-semibold money">${balText(-pay, false)}</div></a></div>` + groups);
-  };
-  await load();
-  $el.on('click', '.btn-add', async () => { if (await editAccount()) load(); });
-  document.addEventListener('data:changed', load);
+export async function transferForm({ from = null } = {}) {
+  Auth.require('cash.add');
+  const list = S.all('accounts').filter((a) => a.active !== false);
+  if (list.length < 2) { UI.toast('Add a second account first (bank or munshi cash).', 'info'); return null; }
+  const opts = (sel) => list.map((a) => `<option value="${esc(a.id)}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)} (${fmtNum(Calc.accountBalance(a.id))})</option>`).join('');
+  return UI.formModal({
+    title: 'Move money between accounts', submitLabel: 'Save transfer',
+    body: `<div class="row g-3">${UI.field('From', `<select name="from" class="form-select">${opts(from || list[0].id)}</select>`)}${UI.field('To', `<select name="to" class="form-select">${opts(list.find((a) => a.id !== (from || list[0].id)).id)}</select>`)}
+      ${UI.field('Amount', UI.numInput('amount', '', { cls: 'fs-4' }))}${UI.field('Date', UI.input('date', today(), { type: 'date' }), { cls: 'col-6' })}${UI.field('Note', UI.input('note', ''), { cls: 'col-6' })}</div>`,
+    onSubmit: async (v) => {
+      if (v.from === v.to) throw new Error('Choose two different accounts.');
+      const amount = Math.round(UI.val(v.amount)); if (amount <= 0) throw new Error('Enter the amount.');
+      return S.save('txns', { kind: 'transfer', date: v.date || today(), fromAccountId: v.from, toAccountId: v.to, amount, note: clean(v.note, 120), farmId: S.writeFarmId() });
+    },
+  });
 }
 
-async function renderDetail(el, id) {
-  const $el = $(el).off();
-  const a = await idb.get('accounts', id);
-  if (!a) { $el.html(UI.pageHeader('Account', '', '#/accounts') + UI.emptyState('Account not found', 'x-circle')); return; }
-  const dn = Posting.isDebitNormal(a.type);
-  let from = monthStart(); let to = today(); let led;
-  $el.html(UI.pageHeader(a.name, `<button class="btn btn-light btn-sm btn-edit"><i class="bi bi-pencil"></i></button>
-    ${a.system ? '' : '<button class="btn btn-light btn-sm btn-del"><i class="bi bi-trash"></i></button>'}
-    <button class="btn btn-light btn-sm btn-print"><i class="bi bi-printer"></i></button>`, '#/accounts') + `
-    <div class="card stat-card mb-3"><div class="card-body"><div class="stat-label">${esc(Posting.ACCOUNT_TYPES[a.type])} · current balance</div><div class="stat-value money bal"></div></div></div>
-    ${dateFilter(from, to)}<div class="card"><div class="card-body p-0 ledger"></div></div>`);
-  const load = async () => {
-    $el.find('.bal').html(balText(await Posting.accountBalance(id), dn));
-    led = await Posting.ledger(id, from, to);
-    $el.find('.ledger').html(ledgerTable(led, { debitNormal: dn }));
+function renderList(el) {
+  const $el = $(el); const list = S.all('accounts').sort((a, b) => (a.active === false) - (b.active === false) || a.name.localeCompare(b.name));
+  const total = Calc.totalCash(); const canEdit = Auth.can('money.edit'); const canMove = Auth.can('cash.add');
+  const group = (type) => list.filter((a) => a.type === type);
+  const row = (a) => { const b = Calc.accountBalance(a.id); return `<a class="list-row" href="#/accounts/${esc(a.id)}"><span class="ico ${TYPES[a.type][2]}"><i class="bi bi-${TYPES[a.type][1]}"></i></span>
+    <div class="main"><div class="title">${esc(a.name)}${a.active === false ? ' <span class="pill">Inactive</span>' : ''}</div><div class="sub">${esc(a.details || TYPES[a.type][0])}</div></div><div class="end"><span class="money ${moneyCls(b)}">${signed(b)}</span></div></a>`; };
+  $el.html(`${UI.pageHeader('Cash and banks', `${canEdit ? '<button class="btn btn-primary btn-new"><i class="bi bi-plus-lg"></i>Account</button>' : ''}`)}
+    <div class="tiles"><div class="tile good"><div class="stat-l"><i class="bi bi-wallet2"></i>Total cash and bank</div><div class="stat-v money">${money(Math.round(total))}</div><div class="stat-s">Munshi cash is counted separately</div></div>
+      ${canMove ? '<button class="tile btn-transfer text-start border-0" style="cursor:pointer"><div class="stat-l"><i class="bi bi-arrow-left-right"></i>Move money</div><div class="stat-v" style="font-size:1.05rem">Between accounts</div><div class="stat-s">Bank deposit, cash to munshi…</div></button>' : ''}</div>
+    ${Object.keys(TYPES).map((t) => (group(t).length ? `<h2 class="sec-title"><i class="bi bi-${TYPES[t][1]}"></i>${TYPES[t][0]}</h2><div class="list-card">${group(t).map(row).join('')}</div>` : '')).join('')}
+    ${list.length ? '' : UI.emptyState('No accounts yet', 'wallet2')}`);
+  $el.on('click', '.btn-new', () => accountForm());
+  $el.on('click', '.btn-transfer', () => transferForm());
+}
+
+function renderDetail(el, id, setTitle) {
+  const $el = $(el); const a = S.get('accounts', id);
+  if (!a) { $el.html(UI.emptyState('Account not found', 'question-circle', '<a class="btn btn-primary" href="#/accounts">Back</a>')); return; }
+  setTitle(a.name);
+  const canEdit = Auth.can('money.edit'); let period = 'month';
+  const rowsAll = () => { let bal = 0; return Calc.eventsOfAccount(id).map((e) => { bal += e.delta; return { date: e.date, label: e.opening ? 'Opening balance' : txnTitle(e.txn), sub: e.opening ? '' : [e.txn.partyId ? partyName(e.txn.partyId) : '', e.txn.note].filter(Boolean).join(' · '), debit: e.delta > 0 ? e.delta : 0, credit: e.delta < 0 ? -e.delta : 0, balance: bal, txn: e.txn }; }); };
+  const draw = () => {
+    const [from, to] = rangeFor(period); const all = rowsAll(); const closing = all.length ? all[all.length - 1].balance : 0;
+    const tail = all.filter((r) => r.date >= from && r.date <= to); const before = all.filter((r) => r.date < from).slice(-1)[0]?.balance || 0;
+    $el.html(`${UI.pageHeader(a.name, canEdit ? '<button class="btn btn-light btn-icon btn-menu" aria-label="More"><i class="bi bi-three-dots-vertical"></i></button>' : '', '#/accounts', TYPES[a.type][0])}
+      <div class="tiles"><div class="tile ${closing >= 0 ? 'good' : 'bad'}"><div class="stat-l">Balance</div><div class="stat-v money">${signed(Math.round(closing))}</div></div>
+        ${Auth.can('cash.add') ? '<button class="tile btn-transfer text-start border-0" style="cursor:pointer"><div class="stat-l"><i class="bi bi-arrow-left-right"></i>Move money</div><div class="stat-v" style="font-size:1.05rem">From this account</div></button>' : ''}</div>
+      <div class="period mb-3">${periodChips(period)}</div>
+      <div class="p-card" style="padding:6px">${ledgerTable(tail, { opening: before, closing: tail.length ? tail[tail.length - 1].balance : before, labels: null, showOpening: tail.length < all.length, debitLabel: 'In', creditLabel: 'Out' })}</div>
+      <div class="d-flex gap-2 mb-4"><button class="btn btn-light btn-sm btn-csv"><i class="bi bi-file-earmark-spreadsheet"></i>Excel (CSV)</button><button class="btn btn-light btn-sm btn-pdf"><i class="bi bi-file-earmark-pdf"></i>PDF</button></div>`);
+    $el.off('.acct').on('click.acct', '[data-period]', function () { period = this.dataset.period; draw(); });
+    $el.on('click.acct', '.btn-transfer', () => transferForm({ from: id }));
+    $el.on('click.acct', '.btn-csv', () => downloadFile(`${a.name}-${today()}.csv`, toCSV([['Date', 'Details', 'In', 'Out', 'Balance'], ...tail.map((r) => [r.date, r.label, r.debit || '', r.credit || '', r.balance])]), 'text/csv'));
+    $el.on('click.acct', '.btn-pdf', () => printHTML(ledgerTable(tail, { opening: before, closing: tail.length ? tail[tail.length - 1].balance : before, labels: null, showOpening: tail.length < all.length, debitLabel: 'In', creditLabel: 'Out' }), { title: `Account: ${a.name}` }));
+    $el.on('click.acct', '.btn-menu', () => UI.actionSheet(a.name, [
+      { icon: 'pencil', label: 'Edit account', onClick: () => accountForm(S.get('accounts', id)) },
+      { icon: 'trash', label: 'Delete account', danger: true, onClick: async () => {
+        if (!await UI.confirmDialog('Delete this account? You can only delete an account with no entries.', { okLabel: 'Delete', okClass: 'btn-danger' })) return;
+        try { await S.removeAccount(id); UI.toast('Deleted'); location.hash = '#/accounts'; } catch (e) { UI.toastError(e); }
+      } },
+    ]));
   };
-  await load();
-  bindDateFilter($el, (f, t) => { from = f; to = t; load(); });
-  $el.on('click', '.btn-edit', async () => { if (await editAccount(a)) renderDetail(el, id); });
-  $el.on('click', '.btn-del', async () => {
-    if (!await UI.confirmDialog(`Delete account "${a.name}" and ALL transactions permanently? This cannot be undone.`, { okLabel: 'Delete permanently', okClass: 'btn-danger' })) return;
-    try {
-      console.log('Starting account deletion for:', id);
-      const r = await Posting.deleteAccount(id);
-      console.log('Delete result:', r);
-      UI.toast('✅ Account and all transactions deleted permanently', 'success');
-      document.dispatchEvent(new CustomEvent('data:changed'));
-      await new Promise(resolve => setTimeout(resolve, 500));
-      location.hash = '#/accounts';
-    } catch (e) {
-      console.error('Delete error:', e);
-      UI.toastError(e);
-    }
-  });
-  $el.on('click', '.btn-print', () => printHTML(`<div class="print-report"><h2>${esc(getSettings().business.name)}</h2><div>Account ledger: <b>${esc(a.name)}</b></div><div>Period: ${from} to ${to}</div><br>${ledgerTable(led, { debitNormal: dn })}</div>`, { page: 'A4' }));
+  draw();
 }
 
 export default {
-  async render(el, { params }) {
-    Auth.require('account.manage');
-    if (params[0]) await renderDetail(el, params[0]); else await renderList(el);
-  },
+  live: true,
+  async render(el, { params, setTitle }) { if (params[0]) renderDetail(el, params[0], setTitle); else renderList(el); },
 };

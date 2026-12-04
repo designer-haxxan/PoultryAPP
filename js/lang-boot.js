@@ -2,7 +2,7 @@
 // and the Urdu font so the page never flashes left-to-right English before switching.
 (function () {
   try {
-    var s = JSON.parse(localStorage.getItem('pos.settings') || '{}');
+    var s = JSON.parse(localStorage.getItem('pm.settings') || '{}');
     if (s.language !== 'ur') return;
     var h = document.documentElement;
     h.lang = 'ur'; h.dir = 'rtl';
