@@ -3,7 +3,7 @@
 An offline-first, phone-first farm manager for **Pakistani broiler and layer farms**. It runs as a static PWA with no build step and no server.
 HTML5 · ES modules · jQuery · Bootstrap 5 (RTL build for Urdu) · Bootstrap Icons · IndexedDB · Service Worker.
 
-All data stays on the phone. There is no account server and no sync between devices (see *Limits*).
+Sign-in uses the **eposwala login API**. Your farm data stays on the phone, with no sync between devices (see *Limits*).
 
 ## What it does
 
@@ -31,6 +31,23 @@ Roles: owner, partner, munshi, doctor, worker. Each role sees only what it needs
 - Costs with no flock (rent, electricity, salaries) are shared across the flocks running that day, weighted by birds placed.
 - Alerts: daily deaths above 0.5 % (warn) / 1 % (urgent); flock mortality above 5 % / 8 %.
 - Eggs: tray = 30, peti = 360. Feed bag = 50 kg (changeable).
+
+## Sign-in (eposwala login API)
+
+Accounts are created on the eposwala server (not in the app). The app signs in against `CONFIG.AUTH_API_BASE` (default `https://eposwala.com/api`):
+
+```
+POST /api/login   Content-Type: application/json
+{ "username": "...", "password": "...", "deviceId": "..." }
+200  → { "token": "...", "expiresAt": <unix ms>, "username": "..." }
+!200 → { "error": "missing_fields" | "invalid_credentials" | "device_mismatch" | "account_disabled" | "account_expired" | "demo_expired" | "too_many_attempts" | "password_expired" }
+```
+
+- **Internet is needed only to sign in.** The session `{ token, expiresAt, username }` is kept in `localStorage["pm.account"]` and the app works offline until `expiresAt`. At expiry (checked on start, every minute and on every screen change) it returns to the sign-in screen. Passwords are never stored.
+- **One phone per account.** `deviceId` is created once per browser (`localStorage["minipos.deviceId"]`); the server binds the account to it. Moving phones goes through support (`CONFIG.SUPPORT_PHONE`).
+- **Then the people on the phone.** After the account signs in, the owner, munshi, worker, etc. (roles in Settings → Team) pick their name and PIN as before. *Sign out of account* in the account menu ends the account session.
+- **CORS.** The server must allow the origin the app is served from (`Cors:AllowedOrigin(s)` in the auth server config). Until it does, sign-in from that origin fails with "Could not reach the login server". `localhost` is not allowed by default.
+- Set `AUTH_API_BASE` and `SUPPORT_PHONE` in `js/config.js` if they differ.
 
 ## Run it
 
@@ -66,7 +83,7 @@ A module is `{ render(el, ctx), destroy?, live? }`. `live: true` re-renders on `
 ## Limits (be honest with your users)
 
 - **No sync.** Data lives in one phone's browser storage. Take a backup (Settings → Backup) often and before changing phones. Clearing browser data erases the farm.
-- **The PIN is a casual lock**, not security. Anyone with the phone and developer tools can read the data.
+- **The account sign-in is real; the per-person PIN is a casual lock.** The PIN only separates people on a shared phone. Anyone with the phone and developer tools can read the data.
 - **Market rates are typed in by hand.** Nothing is downloaded.
 - **Vaccine schedules are common starting points**, editable per flock. Confirm with your poultry doctor.
 - No AI assistant, no bird-level weights from a scale, no multi-farm consolidated sync.

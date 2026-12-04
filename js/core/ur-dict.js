@@ -4,6 +4,18 @@
 // Words used: flock فلاک · house/shed شیڈ · broiler برائلر · layer لیئر · chicks چوزے · feed فیڈ · bag بوری ·
 // to get لینے ہیں · to pay دینے ہیں · buyer خریدار · supplier سپلائر · munshi منشی. Rs, FCR, EPEF, HDP stay as they are.
 export const UR = {
+  // account sign-in (eposwala login API)
+  'Sign in with the username and password you were given': 'آپ کو دیا گیا یوزر نیم اور پاس ورڈ لکھیں',
+  'Username': 'یوزر نیم', 'Password': 'پاس ورڈ', 'Sign in': 'سائن ان',
+  'Internet is needed only for this step. After that the app works offline.': 'انٹرنیٹ صرف اس مرحلے پر چاہیے۔ اس کے بعد ایپ بغیر انٹرنیٹ چلتی ہے۔',
+  'Sign out of account': 'اکاؤنٹ سے سائن آؤٹ',
+  'Enter your username and password.': 'اپنا یوزر نیم اور پاس ورڈ لکھیں۔',
+  'Wrong username or password.': 'یوزر نیم یا پاس ورڈ غلط ہے۔',
+  'Login failed. Try again.': 'لاگ اِن نہیں ہو سکا۔ دوبارہ کوشش کریں۔',
+  'Could not reach the login server. Check your internet and try again.': 'لاگ اِن سرور سے رابطہ نہیں ہوا۔ انٹرنیٹ دیکھیں اور دوبارہ کوشش کریں۔',
+  'Internet is needed to sign in. After that the app works offline.': 'سائن ان کے لیے انٹرنیٹ چاہیے۔ اس کے بعد ایپ بغیر انٹرنیٹ چلتی ہے۔',
+  'Too many tries. Wait a few minutes and try again.': 'بہت زیادہ کوششیں۔ چند منٹ بعد دوبارہ کوشش کریں۔',
+  'Your sign-in has expired. Connect to the internet and sign in again.': 'آپ کا سائن ان ختم ہو گیا ہے۔ انٹرنیٹ سے جڑ کر دوبارہ سائن ان کریں۔',
   // ---- navigation & shell ----
   'Home': 'ہوم', 'Daily log': 'روزانہ ریکارڈ', 'Money': 'حساب', 'More': 'مزید', 'Flocks': 'فلاک', 'Flock': 'فلاک', 'Stock': 'اسٹاک',
   'Health': 'صحت', 'Health & vaccines': 'صحت اور ویکسین', 'Reports': 'رپورٹس', 'Settings': 'سیٹنگز', 'Parties': 'پارٹیاں', 'Party': 'پارٹی',
@@ -268,6 +280,12 @@ const U = (k) => UR[k] ?? k;
 const N = (n) => `⁨${n}⁩`; // keep a Latin flock name together inside Urdu text
 
 export const UR_PATTERNS = [
+  [/^This account is already active on another phone\. Call (.+) for help\.$/i, (p) => `یہ اکاؤنٹ دوسرے فون پر چل رہا ہے۔ مدد کے لیے ${p} پر کال کریں۔`],
+  [/^This account has been disabled\. Call (.+) for help\.$/i, (p) => `یہ اکاؤنٹ بند کر دیا گیا ہے۔ مدد کے لیے ${p} پر کال کریں۔`],
+  [/^This account has expired\. Call (.+) to renew it\.$/i, (p) => `یہ اکاؤنٹ ختم ہو گیا ہے۔ تجدید کے لیے ${p} پر کال کریں۔`],
+  [/^The trial has ended\. Call (.+) to continue\.$/i, (p) => `ٹرائل ختم ہو گیا ہے۔ جاری رکھنے کے لیے ${p} پر کال کریں۔`],
+  [/^Need an account\? Call (.+)$/i, (p) => `اکاؤنٹ چاہیے؟ ${p} پر کال کریں`],
+
   // ---- counts and quantities (also used per part of " · " lines) ----
   [/^(.+) \(has a flock\)$/i, (n) => `${n.replace(/^Shed (\d+)$/, 'شیڈ $1').replace(/^Layer shed$/, 'لیئر شیڈ')} (فلاک موجود)`],
   [/^e\.g\. Shed (\d+) – March$/i, (n) => `مثلاً شیڈ ${n} – مارچ`],

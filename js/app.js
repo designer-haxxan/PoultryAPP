@@ -199,6 +199,7 @@ async function openAccountMenu() {
     Auth.can('backup') && { icon: 'cloud-arrow-down', label: 'Backup & restore', onClick: () => { location.hash = '#/backup'; } },
     canInstall() && { icon: 'download', label: 'Install app on this phone', onClick: promptInstall },
     { icon: 'arrow-left-right', label: 'Switch user / lock', sub: 'Needs a PIN to come back', onClick: () => doLogout() },
+    { icon: 'box-arrow-right', label: 'Sign out of account', sub: `${Auth.account()?.username || ''} · needs internet to sign in again`, onClick: () => doLogout(true) },
   ];
   await UI.actionSheet(`${u.name} · ${Auth.ROLES[u.role]}`, items);
 }
@@ -207,13 +208,18 @@ async function openFarmMenu() {
     ...S.farms().map((f) => ({ icon: 'geo-alt', label: f.name, onClick: () => S.setActiveFarm(f.id) }))];
   await UI.actionSheet('Choose farm', items);
 }
-function doLogout() {
+function doLogout(fullSignOut = false, notice = '') {
   try { currentModule?.destroy?.(); } catch { /* ignore */ }
   currentModule = null;
-  Auth.logout();
+  if (fullSignOut) Auth.signOutAccount(); else Auth.logout();
   $('#content').empty();
-  showAuth();
+  showAuth(notice);
 }
+// The account session ends on the day the server said. Check on start, every minute, and on every screen change.
+function checkAccountExpiry() {
+  if (Auth.user() && !Auth.hasAccount()) doLogout(true, 'Your sign-in has expired. Connect to the internet and sign in again.');
+}
+setInterval(checkAccountExpiry, 60000);
 export function toggleLanguage() {
   saveSettings({ language: (getSettings().language || 'en') === 'en' ? 'ur' : 'en' });
   location.reload();
@@ -229,17 +235,17 @@ async function startApp() {
   route();
 }
 
-async function showAuth() {
+async function showAuth(notice = '') {
   showView('auth');
   const W = await import('./modules/welcome.js');
-  await W.default.render(document.getElementById('view-auth'), { onDone: startApp });
+  await W.default.render(document.getElementById('view-auth'), { onDone: startApp, notice });
 }
 
 $(document).on('click', '[data-action="quick-add"]', (e) => { e.preventDefault(); openQuickAdd(); });
 $('#lang-toggle').on('click', toggleLanguage);
 $('#account-btn').on('click', openAccountMenu);
 $('#farm-chip').on('click', openFarmMenu);
-window.addEventListener('hashchange', () => route());
+window.addEventListener('hashchange', () => { checkAccountExpiry(); route(); });
 document.addEventListener('settings:changed', () => { applyTheme(); if (Auth.user()) buildMenu(); });
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
 
@@ -251,7 +257,8 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', a
     registerSW();
     if (!window.jQuery || !window.bootstrap) return fatal('Required libraries failed to load. Connect to the internet once so the app can be saved for offline use.');
     try { await openDB(); await S.load(); } catch (e) { return fatal('Could not open the local database: ' + (e.message || e)); }
-    if (Auth.restoreSession() && S.farms().length) await startApp(); else showAuth();
+    if (Auth.hasAccount() && Auth.restoreSession() && S.farms().length) await startApp();
+    else showAuth(Auth.accountExpired() ? 'Your sign-in has expired. Connect to the internet and sign in again.' : '');
   } catch (e) {
     console.error('Boot error:', e);
     fatal('Failed to start app: ' + (e.message || e));
