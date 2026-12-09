@@ -1,0 +1,50 @@
+# Publishes the site to GitHub Pages. The DeepSeek key comes from the repository secret DEEPSEEK_API_KEY
+# (Settings > Secrets and variables > Actions) and is written into the published site as ai.env at deploy time,
+# so it is never committed. NOTE: the published file is still readable by anyone who opens the site.
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write ai.env from the secret
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          if [ -n "$DEEPSEEK_API_KEY" ]; then
+            printf 'DEEPSEEK_API_KEY=%s\nDEEPSEEK_MODEL=deepseek-chat\n' "$DEEPSEEK_API_KEY" > ai.env
+            echo "ai.env written"
+          else
+            echo "No DEEPSEEK_API_KEY secret set: Ask Munshi will use the server route instead."
+          fi
+
+      - name: Remove files that are not part of the site
+        run: rm -rf .git .github server .env .env.local README.md
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

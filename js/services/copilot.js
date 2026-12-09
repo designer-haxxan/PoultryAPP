@@ -8,15 +8,19 @@ import { AppError } from '../core/utils.js';
 const MAX_ROUNDS = 6;
 const MAX_TOOL_CHARS = 14000;
 
-// The DeepSeek key is read from the ".env" file served next to the app (DEEPSEEK_API_KEY=...). When it is there the
+// The DeepSeek key is read from "ai.env" (written by the deploy workflow from the GitHub secret) or ".env" (local testing). When it is there the
 // app calls DeepSeek directly; if not, it uses the server proxy ({AI_API_BASE}/copilot).
 let envCache = null;
 async function readEnv() {
   if (envCache) return envCache;
   const env = {};
   try {
-    const res = await fetch(new URL('.env', document.baseURI), { cache: 'no-store', credentials: 'omit' });
-    if (res.ok) for (const line of (await res.text()).split(/\r?\n/)) { const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/); if (m) env[m[1]] = m[2].replace(/^["']|["']$/g, ''); }
+    for (const name of ['ai.env', '.env']) {
+      const res = await fetch(new URL(name, document.baseURI), { cache: 'no-store', credentials: 'omit' });
+      if (!res.ok) continue;
+      for (const line of (await res.text()).split(/\r?\n/)) { const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/); if (m) env[m[1]] = m[2].replace(/^["']|["']$/g, ''); }
+      if (env.DEEPSEEK_API_KEY) break;
+    }
   } catch { /* no .env: use the server */ }
   return (envCache = env);
 }

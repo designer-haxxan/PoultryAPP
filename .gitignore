@@ -7,3 +7,4 @@ node_modules/
 # local secrets (never commit)
 .env.local
 .env
+ai.env
