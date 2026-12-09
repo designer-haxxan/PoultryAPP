@@ -20,6 +20,7 @@ Sign-in uses the **eposwala login API**. Your farm data stays on the phone, with
 | **Partners / Assets** | Investors with profit share and capital in/out; sheds, generators and equipment. |
 | **Market rates** | Rates you type per city (broiler live, eggs, chicks), history and trend chart. |
 | **Reports** | 12 reports with CSV / PDF: P&L, flock comparison, sales, purchases, suppliers, customers, expenses, who owes whom, daily log, eggs, cash flow, feed. |
+| **Ask Munshi** | A chat about your own data in Roman Urdu, Urdu or English ("kaunsa flock behtar chal raha hai?", "kis se kitna paisa lena hai?"). Answers come from your records and show which data they used. See *Copilot* below. |
 | **Settings** | Language (English / اردو with full RTL), FCR mode, once or twice daily log, feed bag size, goal weight, cycle days, farms and houses, roles and PINs, lists, WhatsApp country code, backup and restore. |
 
 Roles: owner, partner, munshi, doctor, worker. Each role sees only what it needs (a worker only fills the daily log, nobody but the owner sees backup and delete).
@@ -49,6 +50,18 @@ POST /api/login   Content-Type: application/json
 - **CORS.** The server must allow the origin the app is served from (`Cors:AllowedOrigin(s)` in the auth server config). Until it does, sign-in from that origin fails with "Could not reach the login server". `localhost` is not allowed by default.
 - Set `AUTH_API_BASE` and `SUPPORT_PHONE` in `js/config.js` if they differ.
 
+## Copilot (Ask Munshi)
+
+The model is DeepSeek, reached through a server so the API key never reaches the phone or this repo.
+
+- **How it answers.** The model does not get the database and does not do the sums. It asks for figures through ~14 read-only tools (`js/services/copilot-tools.js`: farm overview, flock list with rankings, flock report, daily log, money summary, balances, ledger search, stock, vaccines, rates, team, partners). The tools run on the phone against the same numbers the screens show (`calc.js`), so the answer matches the app. Money tools are only offered to roles that may see money.
+- **Language.** The reply language is detected from the question (Roman Urdu / Urdu script / English) and enforced.
+- **Privacy.** Only the figures a question needs are sent, via the server, to DeepSeek. The first use asks for consent. It needs the internet; everything else still works offline.
+- **Server.** `POST {AI_API_BASE}/copilot` with the account token (`Authorization: Bearer`). The server checks the token, fixes the model and limits, adds the key and forwards to DeepSeek.
+  - **Production:** copy `server/CopilotController.cs` into the auth server's `Controllers/` and set `DeepSeek:ApiKey` (environment variable `DeepSeek__ApiKey`) in its configuration. Per-account limit: 80 model calls per 10 minutes.
+  - **Local testing:** put `DEEPSEEK_API_KEY=...` in `.env.local` (git-ignored), run `node server/dev-proxy.mjs`, then open the app on `localhost`. It uses `http://localhost:8787` automatically.
+- **Limits.** It reads data only; it cannot add or change records. It is not a vet. Answers can still be wrong: check the figures against the screens for important decisions.
+
 ## Run it
 
 ```powershell
@@ -70,6 +83,7 @@ js/app.js           Boot, router (hash routes), menus, quick add
 js/config.js        Versions
 js/core/            utils, settings, ui helpers, shared views, charts, share (PDF/WhatsApp), lang + ur-dict (Urdu)
 js/db/schema.js     IndexedDB schema
+server/             Copilot proxy: dev-proxy.mjs (local testing) and CopilotController.cs (production)
 js/services/        store (in-memory + IndexedDB), calc (all derived figures), auth, demo data
 js/modules/         one file per screen (home, daily, flocks, money, health, stock, ...)
 ```
@@ -86,5 +100,5 @@ A module is `{ render(el, ctx), destroy?, live? }`. `live: true` re-renders on `
 - **The account sign-in is real; the per-person PIN is a casual lock.** The PIN only separates people on a shared phone. Anyone with the phone and developer tools can read the data.
 - **Market rates are typed in by hand.** Nothing is downloaded.
 - **Vaccine schedules are common starting points**, editable per flock. Confirm with your poultry doctor.
-- No AI assistant, no bird-level weights from a scale, no multi-farm consolidated sync.
+- Ask Munshi needs the internet and a configured server key; no bird-level weights from a scale, no multi-farm consolidated sync.
 - The sample farm is invented.

@@ -45,6 +45,10 @@ function quickActions() {
   return html ? `<div class="qa-grid">${html}</div>` : '';
 }
 
+function askBanner() {
+  return Auth.can('flock.view') ? `<a class="ask-banner" href="#/ask"><span class="ico"><i class="bi bi-chat-heart"></i></span><span class="tx"><b>Ask Munshi</b><small>Ask about your flocks and money in Roman Urdu</small></span><i class="bi bi-chevron-right"></i></a>` : '';
+}
+
 function attentionList(attn) {
   if (!attn.length) return Calc.activeFlocks().length ? '<div class="attn info"><i class="lead bi bi-emoji-smile"></i><span>All good. Nothing needs your attention right now.</span></div>' : '';
   const items = attn.slice(0, 6);
@@ -78,7 +82,7 @@ export default {
     const flocks = Calc.activeFlocks(); const attn = Calc.attention();
     const canFlocks = Auth.can('flock.view');
     const empty = !S.scoped('flocks').length;
-    $el.html(`${hero(flocks, attn)}${quickActions()}
+    $el.html(`${hero(flocks, attn)}${askBanner()}${quickActions()}
       ${attentionList(attn)}
       ${canFlocks ? `<h2 class="sec-title"><i class="bi bi-egg-fried"></i>Running flocks<a class="link" href="#/flocks">All flocks</a></h2>
         ${flocks.length ? flocks.map((f) => flockCard(f)).join('') : UI.emptyState(empty ? 'Welcome! Start your first flock to begin.' : 'No running flock right now.', 'egg', Auth.can('flock.edit') ? '<button class="btn btn-primary" data-act="flock"><i class="bi bi-plus-lg"></i>Start a flock</button>' : '')}` : ''}

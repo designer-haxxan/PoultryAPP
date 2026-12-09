@@ -1,6 +1,6 @@
 /* Service worker: precaches the app shell and CDN libraries so the app loads fully offline.
    Bump VERSION whenever any cached file changes so clients pick up the update. */
-const VERSION = 'poultry-munshi-v1.1.0';
+const VERSION = 'poultry-munshi-v1.2.0';
 const SHELL = [
   './', './index.html', './manifest.json', './css/poultry.css',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png', './icons/favicon-32.png',
@@ -21,6 +21,7 @@ const SHELL = [
   './js/modules/accounts.js',
   './js/modules/assets.js',
   './js/modules/backup.js',
+  './js/modules/copilot.js',
   './js/modules/daily.js',
   './js/modules/flocks.js',
   './js/modules/health.js',
@@ -37,6 +38,8 @@ const SHELL = [
   './js/modules/welcome.js',
   './js/services/auth.js',
   './js/services/calc.js',
+  './js/services/copilot-tools.js',
+  './js/services/copilot.js',
   './js/services/demo.js',
   './js/services/store.js',
 ];

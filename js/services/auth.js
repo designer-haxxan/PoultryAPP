@@ -172,6 +172,7 @@ const readAccount = () => { try { return JSON.parse(localStorage.getItem(ACCOUNT
 const accountOk = (a) => !!(a && typeof a.token === 'string' && a.token && typeof a.username === 'string' && Number(a.expiresAt) > Date.now());
 
 export const account = () => { const a = readAccount(); return accountOk(a) ? { username: a.username, expiresAt: Number(a.expiresAt) } : null; };
+export const accountToken = () => { const a = readAccount(); return accountOk(a) ? a.token : ''; };
 export const hasAccount = () => accountOk(readAccount());
 export const accountExpired = () => { const a = readAccount(); return !!a && !accountOk(a); };
 

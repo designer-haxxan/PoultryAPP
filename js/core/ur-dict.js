@@ -4,6 +4,20 @@
 // Words used: flock فلاک · house/shed شیڈ · broiler برائلر · layer لیئر · chicks چوزے · feed فیڈ · bag بوری ·
 // to get لینے ہیں · to pay دینے ہیں · buyer خریدار · supplier سپلائر · munshi منشی. Rs, FCR, EPEF, HDP stay as they are.
 export const UR = {
+  // Ask Munshi (copilot)
+  'Ask Munshi': 'منشی سے پوچھیں', 'New chat': 'نئی بات چیت', 'Ask about your farm': 'اپنے فارم کے بارے میں پوچھیں',
+  'Type in Roman Urdu, Urdu or English. Munshi reads your own records and answers.': 'رومن اردو، اردو یا انگریزی میں لکھیں۔ منشی آپ کا اپنا ریکارڈ دیکھ کر جواب دیتا ہے۔',
+  'Reading your records…': 'ریکارڈ دیکھ رہا ہے…', 'Apna sawal likhein…': 'اپنا سوال لکھیں…', 'Your question': 'آپ کا سوال', 'Speak': 'بولیں', 'Send': 'بھیجیں',
+  'Chat about your flocks and money': 'اپنے فلاکس اور پیسوں کے بارے میں بات کریں',
+  'Ask about your flocks and money in Roman Urdu': 'اپنے فلاکس اور پیسوں کے بارے میں رومن اردو میں پوچھیں',
+  'Before you start': 'شروع کرنے سے پہلے', 'I agree': 'میں متفق ہوں', 'Copy': 'کاپی', 'Copied': 'کاپی ہو گیا', 'Could not copy': 'کاپی نہیں ہو سکا',
+  'Ask Munshi uses an AI service (DeepSeek). To answer a question, the app sends the figures that question needs (for example flock results, money totals, and the names of flocks and parties) to that service through our server. Your full records are not uploaded, and nothing is shared when you are not using Ask Munshi. Continue?': 'منشی سے پوچھیں ایک AI سروس (DeepSeek) استعمال کرتا ہے۔ سوال کا جواب دینے کے لیے ایپ ہمارے سرور کے ذریعے صرف وہ اعداد بھیجتی ہے جو اس سوال کو چاہئیں (مثلاً فلاک کے نتائج، پیسوں کے کل اور فلاکس و پارٹیوں کے نام)۔ آپ کا پورا ریکارڈ اپ لوڈ نہیں ہوتا، اور جب آپ استعمال نہیں کر رہے تو کچھ شیئر نہیں ہوتا۔ جاری رکھیں؟',
+  'Could not reach the assistant. Try again in a moment.': 'اسسٹنٹ سے رابطہ نہیں ہوا۔ تھوڑی دیر بعد کوشش کریں۔',
+  'Ask Munshi needs the internet. Connect and try again.': 'منشی سے پوچھیں کے لیے انٹرنیٹ چاہیے۔ جڑ کر دوبارہ کوشش کریں۔',
+  'Your sign-in has expired. Sign in again to use Ask Munshi.': 'آپ کا سائن ان ختم ہو گیا ہے۔ منشی سے پوچھیں کے لیے دوبارہ سائن ان کریں۔',
+  'Too many questions in a short time. Wait a minute and try again.': 'تھوڑے وقت میں بہت زیادہ سوال۔ ایک منٹ رکیں اور دوبارہ کوشش کریں۔',
+  'The assistant is not available right now. Try again later.': 'اسسٹنٹ ابھی دستیاب نہیں۔ بعد میں کوشش کریں۔',
+  'No answer came back. Try asking again.': 'کوئی جواب نہیں آیا۔ دوبارہ پوچھیں۔',
   // account sign-in (eposwala login API)
   'Sign in with the username and password you were given': 'آپ کو دیا گیا یوزر نیم اور پاس ورڈ لکھیں',
   'Username': 'یوزر نیم', 'Password': 'پاس ورڈ', 'Sign in': 'سائن ان',

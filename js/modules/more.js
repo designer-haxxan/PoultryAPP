@@ -5,7 +5,7 @@ import { CONFIG } from '../config.js';
 import * as Auth from '../services/auth.js';
 
 const $ = window.jQuery;
-const SHORT = { health: 'Vaccines and health problems', stock: 'Feed, fuel and medicine left', money: 'Sales, purchases and expenses', parties: 'Buyers and suppliers', accounts: 'Cash, bank and munshi cash', partners: 'Investors and profit share',
+const SHORT = { ask: 'Chat about your flocks and money',  health: 'Vaccines and health problems', stock: 'Feed, fuel and medicine left', money: 'Sales, purchases and expenses', parties: 'Buyers and suppliers', accounts: 'Cash, bank and munshi cash', partners: 'Investors and profit share',
   team: 'Attendance and salary', assets: 'Sheds, generators, equipment', rates: 'Broiler and egg rates', reports: 'Tables you can print or open in Excel', settings: 'Farm, team, language, lists', backup: 'Save or restore your data', flocks: 'Running and closed flocks', daily: 'Deaths, feed and weight' };
 const SECTIONS = ['Farm', 'Money', 'Team', 'Insights', 'Admin'];
 

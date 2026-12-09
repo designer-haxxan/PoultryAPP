@@ -14,6 +14,7 @@ const $ = window.jQuery;
 // Route table: name → [loader, title, permission (or any-of list) | null, icon, menu section]
 const ROUTES = {
   home: [() => import('./modules/home.js'), 'Home', null, 'house-door', 'Farm'],
+  ask: [() => import('./modules/copilot.js'), 'Ask Munshi', 'flock.view', 'chat-heart', 'Farm'],
   daily: [() => import('./modules/daily.js'), 'Daily log', ['daily.edit', 'daily.view'], 'journal-check', 'Farm'],
   flocks: [() => import('./modules/flocks.js'), 'Flocks', 'flock.view', 'egg-fried', 'Farm'],
   health: [() => import('./modules/health.js'), 'Health & vaccines', 'flock.view', 'shield-plus', 'Farm'],
