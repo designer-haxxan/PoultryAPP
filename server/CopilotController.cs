@@ -2,7 +2,7 @@
 // Copy this file into Controllers/, then add the DeepSeek key to the server's configuration (NOT to any repo):
 //   appsettings.Production.json or an environment variable:  "DeepSeek": { "ApiKey": "..." }   /   DeepSeek__ApiKey=...
 // Optional: DeepSeek:Model (default deepseek-chat), DeepSeek:BaseUrl (default https://api.deepseek.com).
-// The app calls POST /api/copilot with its login token. Only a valid, unexpired token may use it, and the model,
+// The app calls POST /api/copilot with its login token (in the JSON body as "token", or as a Bearer header). Only a valid, unexpired token may use it, and the model,
 // token limits and request size are fixed here so a client cannot change them.
 using System.Collections.Concurrent;
 using System.IdentityModel.Tokens.Jwt;
@@ -37,13 +37,8 @@ public class CopilotController : ControllerBase
     [HttpPost("copilot")]
     public async Task<IActionResult> Copilot()
     {
-        var user = ValidateUser(Request.Headers.Authorization.ToString());
-        if (user is null) return Unauthorized(new { error = "unauthorized" });
-
         var apiKey = _config["DeepSeek:ApiKey"];
         if (string.IsNullOrWhiteSpace(apiKey)) return StatusCode(503, new { error = "not_configured" });
-
-        if (IsRateLimited(user)) return StatusCode(429, new { error = "too_many_requests" });
 
         string body;
         using (var reader = new StreamReader(Request.Body, Encoding.UTF8))
@@ -56,6 +51,15 @@ public class CopilotController : ControllerBase
 
         JsonNode? input;
         try { input = JsonNode.Parse(body); } catch (JsonException) { return BadRequest(new { error = "bad_json" }); }
+
+        // The app sends its login token in the body ("token"), because the server's CORS policy does not allow the
+        // Authorization header. A Bearer header is accepted too.
+        var header = Request.Headers.Authorization.ToString();
+        var token = header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? header[7..].Trim() : (input?["token"] is JsonValue tv && tv.TryGetValue<string>(out var tk) ? tk : null);
+        var user = ValidateUser(token);
+        if (user is null) return Unauthorized(new { error = "unauthorized" });
+        if (IsRateLimited(user)) return StatusCode(429, new { error = "too_many_requests" });
+
         if (input?["messages"] is not JsonArray messages || messages.Count == 0) return BadRequest(new { error = "missing_messages" });
 
         // Only these fields are forwarded; the client never chooses the model or the limits.
@@ -63,8 +67,8 @@ public class CopilotController : ControllerBase
         {
             ["model"] = _config["DeepSeek:Model"] ?? "deepseek-chat",
             ["messages"] = messages.DeepClone(),
-            ["temperature"] = Math.Min(input["temperature"]?.GetValue<double>() ?? 0.2, 0.7),
-            ["max_tokens"] = Math.Min(input["max_tokens"]?.GetValue<int>() ?? 1600, 2500),
+            ["temperature"] = Math.Min(input["temperature"] is JsonValue t1 && t1.TryGetValue<double>(out var temp) ? temp : 0.2, 0.7),
+            ["max_tokens"] = Math.Min(input["max_tokens"] is JsonValue t2 && t2.TryGetValue<int>(out var mt) ? mt : 1600, 2500),
             ["stream"] = false,
         };
         if (input["tools"] is JsonArray tools && tools.Count > 0)
@@ -99,9 +103,9 @@ public class CopilotController : ControllerBase
     }
 
     // Same token the login endpoint issues (HS256, key = Jwt:Secret). Any signed-in, unexpired account may ask.
-    private string? ValidateUser(string header)
+    private string? ValidateUser(string? token)
     {
-        if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) return null;
+        if (string.IsNullOrWhiteSpace(token)) return null;
         var secret = _config["Jwt:Secret"];
         if (string.IsNullOrEmpty(secret)) return null;
         var parameters = new TokenValidationParameters
@@ -117,7 +121,7 @@ public class CopilotController : ControllerBase
         try
         {
             var handler = new JwtSecurityTokenHandler { MapInboundClaims = false };
-            var principal = handler.ValidateToken(header[7..].Trim(), parameters, out _);
+            var principal = handler.ValidateToken(token, parameters, out _);
             return principal.FindFirst(JwtRegisteredClaimNames.Sub)?.Value;
         }
         catch (Exception) { return null; }

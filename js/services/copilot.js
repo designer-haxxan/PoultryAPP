@@ -1,5 +1,5 @@
 // "Ask Munshi": a chat about the farm's own data. The model (DeepSeek, reached through our server so the key stays
-// secret) asks for figures with tools; the tools run here on the phone against the same numbers the screens use.
+// secret; the login token travels in the body because the server's CORS policy only allows Content-Type) asks for figures with tools; the tools run here on the phone against the same numbers the screens use.
 import { CONFIG } from '../config.js';
 import * as Auth from './auth.js';
 import { toolSpecs, runTool, toolLabel, farmFacts } from './copilot-tools.js';
@@ -7,6 +7,19 @@ import { AppError } from '../core/utils.js';
 
 const MAX_ROUNDS = 6;
 const MAX_TOOL_CHARS = 14000;
+
+// The DeepSeek key is read from the ".env" file served next to the app (DEEPSEEK_API_KEY=...). When it is there the
+// app calls DeepSeek directly; if not, it uses the server proxy ({AI_API_BASE}/copilot).
+let envCache = null;
+async function readEnv() {
+  if (envCache) return envCache;
+  const env = {};
+  try {
+    const res = await fetch(new URL('.env', document.baseURI), { cache: 'no-store', credentials: 'omit' });
+    if (res.ok) for (const line of (await res.text()).split(/\r?\n/)) { const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/); if (m) env[m[1]] = m[2].replace(/^["']|["']$/g, ''); }
+  } catch { /* no .env: use the server */ }
+  return (envCache = env);
+}
 
 export function endpoint() {
   const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
@@ -76,11 +89,18 @@ function toolMessage(call, result) {
 
 async function callModel(messages, tools, signal) {
   const headers = { 'Content-Type': 'application/json' };
-  const tok = Auth.accountToken(); if (tok) headers.Authorization = `Bearer ${tok}`;
+  const env = await readEnv(); const direct = !!env.DEEPSEEK_API_KEY;
+  let url = endpoint(); let body = { token: Auth.accountToken(), messages, tools, temperature: 0.2, max_tokens: 1600 };
+  if (direct) {
+    url = `${env.DEEPSEEK_BASE || 'https://api.deepseek.com'}/chat/completions`; headers.Authorization = `Bearer ${env.DEEPSEEK_API_KEY}`;
+    body = { model: env.DEEPSEEK_MODEL || 'deepseek-chat', messages, temperature: 0.2, max_tokens: 1600, stream: false, ...(tools?.length ? { tools, tool_choice: 'auto' } : {}) };
+  }
   let res;
-  try { res = await fetch(endpoint(), { method: 'POST', headers, body: JSON.stringify({ messages, tools, temperature: 0.2, max_tokens: 1600 }), credentials: 'omit', cache: 'no-store', signal }); }
+  try { res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), credentials: 'omit', cache: 'no-store', signal }); }
   catch (e) { if (e?.name === 'AbortError') throw e; throw new AppError(navigator.onLine ? 'Could not reach the assistant. Try again in a moment.' : 'Ask Munshi needs the internet. Connect and try again.'); }
   let data = null; try { data = await res.json(); } catch { /* not JSON */ }
+  if (res.status === 401 && direct) throw new AppError('The DeepSeek key was rejected. Check the key in the .env file.');
+  if (res.status === 402) throw new AppError('The DeepSeek account has no credit left.');
   if (res.status === 401) throw new AppError('Your sign-in has expired. Sign in again to use Ask Munshi.');
   if (res.status === 429) throw new AppError('Too many questions in a short time. Wait a minute and try again.');
   if (!res.ok || !data?.choices?.[0]?.message) throw new AppError('The assistant is not available right now. Try again later.');

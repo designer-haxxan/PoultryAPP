@@ -1,6 +1,6 @@
 /* Service worker: precaches the app shell and CDN libraries so the app loads fully offline.
    Bump VERSION whenever any cached file changes so clients pick up the update. */
-const VERSION = 'poultry-munshi-v1.2.0';
+const VERSION = 'poultry-munshi-v1.3.0';
 const SHELL = [
   './', './index.html', './manifest.json', './css/poultry.css',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png', './icons/favicon-32.png',
@@ -108,6 +108,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // The key file must always be fetched fresh, never cached.
+  if (url.pathname.endsWith('/.env')) return;
   // Never cache API traffic (login etc.).
   if (url.pathname.startsWith('/api/')) return;
   const sameOrigin = url.origin === self.location.origin;

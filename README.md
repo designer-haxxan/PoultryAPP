@@ -52,14 +52,13 @@ POST /api/login   Content-Type: application/json
 
 ## Copilot (Ask Munshi)
 
-The model is DeepSeek, reached through a server so the API key never reaches the phone or this repo.
+The model is DeepSeek.
 
 - **How it answers.** The model does not get the database and does not do the sums. It asks for figures through ~14 read-only tools (`js/services/copilot-tools.js`: farm overview, flock list with rankings, flock report, daily log, money summary, balances, ledger search, stock, vaccines, rates, team, partners). The tools run on the phone against the same numbers the screens show (`calc.js`), so the answer matches the app. Money tools are only offered to roles that may see money.
 - **Language.** The reply language is detected from the question (Roman Urdu / Urdu script / English) and enforced.
-- **Privacy.** Only the figures a question needs are sent, via the server, to DeepSeek. The first use asks for consent. It needs the internet; everything else still works offline.
-- **Server.** `POST {AI_API_BASE}/copilot` with the account token (`Authorization: Bearer`). The server checks the token, fixes the model and limits, adds the key and forwards to DeepSeek.
-  - **Production:** copy `server/CopilotController.cs` into the auth server's `Controllers/` and set `DeepSeek:ApiKey` (environment variable `DeepSeek__ApiKey`) in its configuration. Per-account limit: 80 model calls per 10 minutes.
-  - **Local testing:** put `DEEPSEEK_API_KEY=...` in `.env.local` (git-ignored), run `node server/dev-proxy.mjs`, then open the app on `localhost`. It uses `http://localhost:8787` automatically.
+- **Privacy.** Only the figures a question needs are sent to DeepSeek. The first use asks for consent. It needs the internet; everything else still works offline.
+- **Key.** If a `.env` file with `DEEPSEEK_API_KEY=...` sits next to `index.html`, the app reads it and calls DeepSeek directly (DeepSeek allows browser calls). That file is **git-ignored on purpose**: GitHub's push protection blocks commits that contain a DeepSeek key, and anything served by GitHub Pages is public. Use it only for local testing.
+- **Server route (production).** If there is no `.env`, the app posts to `{AI_API_BASE}/copilot` with the account token in the body. Copy `server/CopilotController.cs` into the auth server's `Controllers/` and set `DeepSeek:ApiKey` in that server's `appsettings.json`. The server fixes the model and limits, and allows 80 model calls per account per 10 minutes. For local testing of this route, run `node server/dev-proxy.mjs` (reads `.env.local`, git-ignored).
 - **Limits.** It reads data only; it cannot add or change records. It is not a vet. Answers can still be wrong: check the figures against the screens for important decisions.
 
 ## Run it
